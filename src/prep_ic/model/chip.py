@@ -175,14 +175,13 @@ def _type_class(typ):
     return "sensitive" if typ in ("ana", "rf") else "noisy" if typ in ("clk", "dig") else None
 
 
-def _supply_name(m, function, domain):
-    """The macro's LEF power pin, else ``VDD`` or ``VSS``, with ``_<domain>`` when ``domain`` is given."""
+def _supply_name(m, function, net=""):
+    """The macro's LEF power pin, else the net of a part of the ring, else ``VDD`` or ``VSS``."""
     use = "POWER" if function == "vdd" else "GROUND"
     for p in (m.cache.pins if m.cache else []):
         if p.use == use:
             return p.name
-    base = "VDD" if function == "vdd" else "VSS"
-    return f"{base}_{domain}" if domain else base
+    return net or ("VDD" if function == "vdd" else "VSS")
 
 
 def analyse(project, layout=None) -> ChipCheck:
@@ -282,10 +281,10 @@ def analyse(project, layout=None) -> ChipCheck:
                     for q in layout.pins if q.function in on_net and net in (None, q.nets.get(q.function))]
             if near and min(near) <= st.max_supply_dist:
                 continue
-            dom = m.domain if splits and m.domain else "ring"
-            out.warnings.append(f"{m.name}: no {kind} pad of domain {dom} within {st.max_supply_dist:g} µm")
-            cut = net is not None and net != layout.rails[function]  # a pad of its own domain, else of the ring
-            out.supplies.append(_suggest(project, layout, m, function, dom_pins, (cx, cy), m.domain if cut else ""))
+            cut = net is not None and net != layout.rails[function]  # the net of a part of the ring
+            out.warnings.append(f"{m.name}: no {kind} pad of domain {m.domain if cut else 'ring'} within "
+                                f"{st.max_supply_dist:g} µm")
+            out.supplies.append(_suggest(project, layout, m, function, dom_pins, (cx, cy), net if cut else ""))
     if crossed:
         out.warnings.append(f"{len(crossed)} flyline crossing{'s' if len(crossed) > 1 else ''}: " + ", ".join(crossed))
     if out.missing:
@@ -300,9 +299,9 @@ def findings(project) -> List[str]:
     return list(dict.fromkeys(layout.warnings + project.load_warnings + analyse(project, layout).warnings))
 
 
-def _suggest(project, layout, m, function, dom_pins, centre, domain) -> SupplySuggestion:
-    """Next to the domain pad closest to the macro, on the macro's side of it, named for ``domain``."""
-    name = _supply_name(m, function, domain)
+def _suggest(project, layout, m, function, dom_pins, centre, net) -> SupplySuggestion:
+    """Next to the domain pad closest to the macro, on the macro's side of it, named after ``net`` if given."""
+    name = _supply_name(m, function, net)
     cx, cy = centre
     if dom_pins:
         q = min(dom_pins, key=lambda q: math.hypot(*(a - b for a, b in

@@ -229,6 +229,14 @@ class AnalyseTests(unittest.TestCase):
         p.sides["R"][0] = "=== DIG [iovdd]"
         self.assertFalse([x for x in analyse(p).warnings if "no VDD pad" in x])  # now VDD runs through as well
 
+    def test_suggested_supply_pad_takes_the_net(self):
+        sides = {"L": ["=== A [vdd]", "X"], "B": ["=== B [vdd]", "Y"], "R": ["=== C [iovdd]", "Z"], "T": ["=== D [iovdd]"]}
+        p = chip(sides=sides, macros=[box("d", 1400.0, 0.0)])
+        p.floorplan.macros[0].domain = "C"  # C cuts only IOVDD, so it sits on the VDD of B
+        c = analyse(p)
+        self.assertEqual([(x.name, x.function) for x in c.supplies], [("VDD_B", "vdd"), ("VSS", "vss")])
+        self.assertIn("d: no VSS pad of domain ring within 1000 µm", c.warnings)
+
     def test_no_macros(self):
         c = analyse(prep.Project.example())
         self.assertEqual((c.flylines, c.missing, c.crossings, c.longest, c.supplies), ([], [], 0, None, []))

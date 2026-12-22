@@ -281,17 +281,41 @@ class PowerDomains(unittest.TestCase):
         p = compac_like(split=True)
         p.sides["R"][0] = "=== ANA [vss]"
         lay = p.layout()
-        self.assertIn("Power split ANA: IHP SG13G2 has no power cut for VSS, using sg13g2_Powercut2000", lay.warnings)
+        self.assertIn("Power split ANA cannot cut VSS on IHP SG13G2, it cuts VDD/IOVDD with sg13g2_Powercut2000",
+                      lay.warnings)
         self.assertEqual(lay.splits[0].cuts, ("vdd", "iovdd"))
         self.assertEqual({p.nets["vss"] for p in lay.pins}, {"VSS"})
+        p.sides["R"][0] = "=== ANA [vdd] [vss]"  # the cell that cuts most of it and nothing else
+        lay = p.layout()
+        self.assertIn("Power split ANA cannot cut VDD/VSS on IHP SG13G2, it cuts VDD with sg13g2_PowercutVdd2000",
+                      lay.warnings)
+        self.assertEqual(lay.splits[0].master, "sg13g2_PowercutVdd2000")
 
     def test_splits_without_a_pdk(self):
         p = compac_like(split=True)
         p.settings.pdk = ""
-        p.sides["R"][0] = "=== ANA [vss]"  # nothing to check it against
+        p.sides["R"][0] = "=== ANA [vss]"  # the grounds run through without a PDK too
         lay = p.layout()
-        self.assertEqual([(sp.cuts, sp.master) for sp in lay.splits], [(("vss",), ""), (("vdd", "iovdd"), "")])
-        self.assertEqual(lay.rail("vss", "ANA"), "VSS")  # VSS is cut once
+        self.assertIn("Power split ANA cannot cut VSS without a PDK, it cuts VDD/IOVDD", lay.warnings)
+        self.assertEqual([(sp.cuts, sp.master) for sp in lay.splits], [(("vdd", "iovdd"), "")] * 2)
+        self.assertEqual(lay.rail("vss", "ANA"), "VSS")
+        p.sides["R"][0] = "=== ANA [vdd]"
+        self.assertEqual([sp.cuts for sp in p.layout().splits], [("vdd",), ("vdd", "iovdd")])
+
+    def test_two_splits_start_one_domain_with_other_cuts(self):
+        p = prep.Project(sides={"L": ["=== A [vdd]"], "B": ["=== B [vdd]"], "R": ["=== A [iovdd]"], "T": ["=== C [iovdd]"]})
+        for s in "LBRT":
+            p.sides[s] += ["VDD", "VSS", "IOVDD", "IOVSS"]
+        p.settings.pdk = "ihp-sg13g2"
+        lay = p.layout()
+        used = {n for q in lay.pins for n in q.nets.values()}
+        self.assertIn("IOVDD_A", used)  # the segment that the second A starts
+        self.assertEqual(used, set(lay.supply_nets()))
+        sv = chip_top_sv(lay)
+        for net in used:
+            self.assertIn(f"inout wire {net}", sv)
+        p.sides["R"] = ["=== A [iovdd]", "VDD", "VSS", "IOVSS"]
+        self.assertIn("Power domain A has no IOVDD pad", p.layout().warnings)
 
     def test_single_split_warns(self):
         p = compac_like()
@@ -332,10 +356,9 @@ class SplitPerPdk(unittest.TestCase):
             pdk = pdk_model.get_pdk(name)
             lib = name[4:]
             self.assertEqual(pdk.split_gap, 10.0)
-            self.assertEqual(pdk.split_cell(), (("vdd", "iovdd"), f"{lib}_Powercut2000"))
-            self.assertEqual(pdk.split_cell(("vdd",)), (("vdd",), f"{lib}_PowercutVdd2000"))
-            self.assertEqual(pdk.split_cell(("iovdd",)), (("iovdd",), f"{lib}_PowercutIOVdd2000"))
-            self.assertIsNone(pdk.split_cell(("vss",)))
+            self.assertEqual([(c["cuts"], c["master"]) for c in pdk.split_cells],
+                             [(["vdd", "iovdd"], f"{lib}_Powercut2000"), (["vdd"], f"{lib}_PowercutVdd2000"),
+                              (["iovdd"], f"{lib}_PowercutIOVdd2000")])  # the first for a line without a tag
         tcl = pad_cfg_tcl(compac_like(split=True).layout())
         self.assertNotIn("PRP_SPLIT_GAP", tcl)  # no gap that leaves the grounds of two domains apart
         self.assertIn("{IO_EAST powercut_ANA 445}", tcl)  # where 0.2.2 left its gaps
@@ -863,6 +886,20 @@ class LibreLaneOutput(unittest.TestCase):
         sv = chip_top_sv(p.layout())
         block = sv[sv.index("sg13g2_PowercutVdd2000 powercut_MAIN ("):].split(");")[0]
         self.assertEqual(re.findall(r"\.\w+\(\w+\)", block), [".iovdd(IOVDD)", ".iovss(IOVSS)", ".vss(VSS)"])
+
+    def test_power_cut_passes_the_net_of_its_segment(self):
+        p = prep.Project(sides={"L": ["=== A"], "B": ["=== B"], "R": ["=== C [vdd]"], "T": []})
+        for s in "LBRT":
+            p.sides[s] += ["VDD", "VSS", "IOVDD", "IOVSS"]
+        p.settings.pdk = "ihp-sg13g2"
+        sv = chip_top_sv(p.layout())
+        block = sv[sv.index("sg13g2_PowercutVdd2000 powercut_C ("):].split(");")[0]
+        self.assertEqual(re.findall(r"\.\w+\(\w+\)", block), [".iovdd(IOVDD_B)", ".iovss(IOVSS)", ".vss(VSS)"])
+
+    def test_power_cut_on_the_disconnected_pin_list(self):
+        with with_profile(ignore_disconnected=("sg13g2_Powercut2000",)):
+            self.assertIn("# - sg13g2_Powercut2000", config_yaml(compac_like(split=True).layout()))
+            self.assertNotIn("Powercut", config_yaml(compac_like().layout()))
 
     def test_power_cut_in_the_row_list(self):
         east = config_yaml(compac_like(split=True).layout()).split("PAD_EAST: [")[1].split("\n]")[0]

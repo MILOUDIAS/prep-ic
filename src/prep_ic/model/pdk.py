@@ -18,7 +18,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from .constants import POWER_FUNCTIONS, RAILS
+from .constants import RAILS
 
 DATA = Path(__file__).resolve().parent.parent / "data"
 
@@ -101,16 +101,6 @@ class Pdk:
 
     def drives(self, function):
         return list(self.cells.get(function, {}).get("drives", []))
-
-    def split_cell(self, cuts=None) -> Optional[Tuple[tuple, str]]:
-        """``(cuts, master)`` of the power cut cell that cuts exactly the supplies ``cuts``, the first one for ``None``.
-
-        ``None`` when the profile has no such cell.
-        """
-        for c in self.split_cells:
-            if cuts is None or set(c["cuts"]) == set(cuts):
-                return tuple(f for f in POWER_FUNCTIONS if f in c["cuts"]), c["master"]
-        return None
 
     def split_power_pins(self, cuts):
         """Rail kind → supply pins of a power cut cell: those of ``power_pins`` that the cell does not cut."""

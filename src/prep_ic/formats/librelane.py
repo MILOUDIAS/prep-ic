@@ -154,12 +154,12 @@ def config_yaml(layout, source=""):
     pairs = list(dict.fromkeys((layout.rail("vdd", d), layout.rail("vss", d)) for d in domains))
     if len(domains) > 1:
         out += ["# Power domains: " + ", ".join(domains) + ". Supply nets of the IO ring:",
-                "#   " + ", ".join(sorted({layout.rail(f, d) for d in domains for f in POWER_FUNCTIONS}))]
+                "#   " + ", ".join(sorted(layout.supply_nets()))]
     if len(pairs) == 1:
         out += ["# Core supply nets of the IO ring", f"VDD_NETS: [{pairs[0][0]}]", f"GND_NETS: [{pairs[0][1]}]",
                 'VERILOG_POWER_DEFINE: "USE_POWER_PINS"', ""]
-    else:  # LibreLane pairs the two lists by index
-        out += ["# Choose which core supplies the standard cells use, in pairs, e.g.:",
+    else:  # LibreLane pairs the two lists by index and takes the first pair for the standard cells
+        out += ["# Choose the core supplies in pairs, the first pair powers the standard cells, e.g.:",
                 f"# VDD_NETS: [{', '.join(v for v, _ in pairs)}]", f"# GND_NETS: [{', '.join(g for _, g in pairs)}]",
                 'VERILOG_POWER_DEFINE: "USE_POWER_PINS"', ""]
     used = {p.cell for p in layout.pins} | {rc.master for rc in layout.ring_cells} | {sp.master for sp in layout.splits}
@@ -418,7 +418,7 @@ def _range(s):
 
 
 def _rails(layout):
-    return list(dict.fromkeys(layout.rail(f, d) for d in layout.domains for f in ("iovdd", "iovss", "vdd", "vss")))
+    return layout.supply_nets(("iovdd", "iovss", "vdd", "vss"))
 
 
 def _tied_pins(cell, inst):
@@ -522,7 +522,7 @@ def chip_top_sv(layout, source="", module="chip_top", core_module="chip_core"):
     for base, s in sig.items():
         for r in roles_of[base]:
             core.append(f".{base}{CORE_PORT_SUFFIX[r]}({base}_{'PAD' if on_pad(base, r) else NET_SUFFIX[r]})")
-    core_power = list(dict.fromkeys(layout.rail(f, d) for d in layout.domains for f in ("vdd", "vss")))
+    core_power = layout.supply_nets(("vdd", "vss"))
     out += [f"    {core_module} i_{core_module} ("]
     out.append("`ifdef USE_POWER_PINS")
     out += [f"        .{r}({r})," for r in core_power[:-1]] + [f"        .{core_power[-1]}({core_power[-1]})" + ("," if core else "")]
@@ -539,8 +539,7 @@ def chip_core_template_sv(layout, source="", core_module="chip_core", macros=())
     pdk = _require_pdk(layout)
     names = PadNames(layout)
     sig = _signals(layout, names)
-    ports = [f"    inout wire {r}"
-             for r in dict.fromkeys(layout.rail(f, d) for d in layout.domains for f in ("vdd", "vss"))]
+    ports = [f"    inout wire {r}" for r in layout.supply_nets(("vdd", "vss"))]
     body = []
     for base, s in sig.items():
         for r in [r for r in pdk.cell(s["function"])[1] if r != "pad"]:
