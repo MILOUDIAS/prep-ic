@@ -237,6 +237,12 @@ class AnalyseTests(unittest.TestCase):
         self.assertEqual([(x.name, x.function) for x in c.supplies], [("VDD_B", "vdd"), ("VSS", "vss")])
         self.assertIn("d: no VSS pad of domain ring within 1000 µm", c.warnings)
 
+    def test_supply_of_a_domain_two_splits_start(self):
+        sides = {"L": ["=== A [iovdd]", "X"], "B": ["=== B [iovdd]"], "R": ["=== A [vdd]", "VDD", "VSS"], "T": ["=== C [vdd]"]}
+        p = chip(sides=sides, macros=[box("d", 1400.0, 0.0)])
+        p.floorplan.macros[0].domain = "A"  # its first split sits on VDD_C, its second starts VDD_A on the right
+        self.assertFalse([x for x in analyse(p).warnings if "no VDD pad" in x])
+
     def test_no_macros(self):
         c = analyse(prep.Project.example())
         self.assertEqual((c.flylines, c.missing, c.crossings, c.longest, c.supplies), ([], [], 0, None, []))

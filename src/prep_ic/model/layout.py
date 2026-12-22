@@ -124,16 +124,19 @@ class Layout:
         nets = self.domain_nets.get(domain)
         return nets[function] if nets else self.rails[function] + (f"_{domain}" if domain else "")
 
+    def nets_of_domain(self, domain):
+        """Supply function → net at every split that starts ``domain``, more than one where two splits start it."""
+        if not self.splits:
+            return [{f: self.rails[f] for f in POWER_FUNCTIONS}] if not domain else []
+        return [sp.nets for sp in self.splits if sp.domain == domain]
+
     def supply_nets(self, functions=POWER_FUNCTIONS):
         """Every net of these supply functions in the IO ring, by domain, then function.
 
         Each segment of a supply starts at a split, so the splits name all of them, also where two splits start
         one domain.
         """
-        if not self.splits:
-            return list(dict.fromkeys(self.rails[f] for f in functions))
-        return list(dict.fromkeys(sp.nets[f] for d in self.domains for sp in self.splits if sp.domain == d
-                                  for f in functions))
+        return list(dict.fromkeys(nets[f] for d in self.domains for nets in self.nets_of_domain(d) for f in functions))
 
 
 def _add_ring_cells(sides, mode, ring_cells):

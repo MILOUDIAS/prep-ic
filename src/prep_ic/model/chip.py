@@ -277,8 +277,9 @@ def analyse(project, layout=None) -> ChipCheck:
         for function, kind in (("vdd", "VDD"), ("vss", "VSS")):
             on_net = {f for f in POWER_FUNCTIONS if layout.rails[f] == layout.rails[function]}
             net = layout.rail(function, m.domain) if splits and m.domain else None
+            nets = {n[function] for n in layout.nets_of_domain(m.domain)} or {net}  # where two splits start it
             near = [math.hypot(*(a - b for a, b in zip(_inner_point(layout, q.side, _along(q, layout)), (cx, cy))))
-                    for q in layout.pins if q.function in on_net and net in (None, q.nets.get(q.function))]
+                    for q in layout.pins if q.function in on_net and (net is None or q.nets.get(q.function) in nets)]
             if near and min(near) <= st.max_supply_dist:
                 continue
             cut = net is not None and net != layout.rails[function]  # the net of a part of the ring

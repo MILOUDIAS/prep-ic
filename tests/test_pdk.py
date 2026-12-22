@@ -251,7 +251,8 @@ class PowerDomains(unittest.TestCase):
         p.sides["R"] = ["=== ANA", "ain[0] [analog]", "=== MAIN"]
         self.assertIn("Power domain ANA has no VDD/IOVDD pad", p.layout().warnings)  # the grounds come from MAIN
         p.sides["L"] = [line for line in p.sides["L"] if line not in ("IOVSS", "VSS")]
-        self.assertIn("The IO ring has no VSS/IOVSS pad", p.layout().warnings)
+        w = p.layout().warnings
+        self.assertLess(w.index("Power domain ANA has no VDD/IOVDD pad"), w.index("The IO ring has no VSS/IOVSS pad"))
 
     def test_splits_cut_vdd_and_iovdd(self):
         lay = compac_like(split=True).layout()
@@ -316,6 +317,17 @@ class PowerDomains(unittest.TestCase):
             self.assertIn(f"inout wire {net}", sv)
         p.sides["R"] = ["=== A [iovdd]", "VDD", "VSS", "IOVSS"]
         self.assertIn("Power domain A has no IOVDD pad", p.layout().warnings)
+
+    def test_core_supplies_of_a_domain_two_splits_start(self):
+        p = prep.Project(sides={"L": ["=== A [iovdd]"], "B": ["=== B [iovdd]"], "R": ["=== A [vdd]"], "T": ["=== C [vdd]"]})
+        for s in "LBRT":
+            p.sides[s] += ["VDD", "VSS", "IOVDD", "IOVSS"]
+        p.settings.pdk = "ihp-sg13g2"
+        lay = p.layout()
+        self.assertEqual(lay.supply_nets(("vdd", "vss")), ["VDD_C", "VSS", "VDD_A"])  # A starts at L on VDD_C
+        cfg = config_yaml(lay)
+        self.assertNotIn("\nVDD_NETS:", cfg)  # two core supplies to choose from, not the first split's alone
+        self.assertIn("# VDD_NETS: [VDD_C, VDD_A]\n# GND_NETS: [VSS, VSS]\n", cfg)
 
     def test_single_split_warns(self):
         p = compac_like()

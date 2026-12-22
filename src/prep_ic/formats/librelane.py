@@ -151,7 +151,7 @@ def config_yaml(layout, source=""):
             out.append(f"    {item:<{width}}  # {note}")
         out += ["]", ""]
     domains = layout.domains
-    pairs = list(dict.fromkeys((layout.rail("vdd", d), layout.rail("vss", d)) for d in domains))
+    pairs = list(dict.fromkeys((n["vdd"], n["vss"]) for d in domains for n in layout.nets_of_domain(d)))
     if len(domains) > 1:
         out += ["# Power domains: " + ", ".join(domains) + ". Supply nets of the IO ring:",
                 "#   " + ", ".join(sorted(layout.supply_nets()))]
