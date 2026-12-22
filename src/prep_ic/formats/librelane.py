@@ -128,15 +128,16 @@ def _macro_connections(layout, macros, primary):
     """``PDN_MACRO_CONNECTIONS`` entries of the macros whose domain is not on the ``primary`` pair of supplies."""
     out = []
     for m in macros:
-        if m.placeholder or not m.domain or not layout.splits:
+        if m.placeholder or m.domain not in layout.domains or not layout.splits:  # a domain no split starts has no nets
             continue
         vdd, vss = layout.rail("vdd", m.domain), layout.rail("vss", m.domain)
         if (vdd, vss) == primary:
             continue
         pins = m.cache.pins if m.cache else []
-        gnd = next((q.name for q in pins if q.use == "GROUND"), "VSS")
-        out += [f"{CORE_INSTANCE}.{m.name} {vdd} {vss} {pin} {gnd}"
-                for pin in [q.name for q in pins if q.use == "POWER"] or ["VDD"]]
+        pwr = [q.name for q in pins if q.use == "POWER"] or ["VDD"]
+        gnd = [q.name for q in pins if q.use == "GROUND"] or ["VSS"]
+        out += [f"{CORE_INSTANCE}.{m.name} {vdd} {vss} {pwr[min(i, len(pwr) - 1)]} {gnd[min(i, len(gnd) - 1)]}"
+                for i in range(max(len(pwr), len(gnd)))]  # each pin in one line, a line takes one of each
     return out
 
 

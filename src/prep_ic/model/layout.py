@@ -14,6 +14,7 @@ bondpads between seal ring and IO cells; pads snap to the placement grid.
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
@@ -23,6 +24,19 @@ from .pdk import CCW_ORDER, get_package, get_pdk
 
 SPLIT_GAP = 10.0  # µm, gap of a power split without PDK
 SPLIT_CUTS = ("vdd", "iovdd")  # without PDK: what a split line without a tag cuts, and what a split can cut
+# Names the LibreLane export gives the signal ports, core-side wires and instances of chip_top.sv
+EXPORT_NAME_RE = re.compile(r"(_PAD|_p2c|_c2p|_c2p_en|_padres)$|^(pad|powercut)_|^i_chip_core$")
+VERILOG_KEYWORDS = frozenset("""
+    always and assign automatic begin buf bufif0 bufif1 case casex casez cell cmos config deassign default defparam
+    design disable edge else end endcase endconfig endfunction endgenerate endmodule endprimitive endspecify endtable
+    endtask event for force forever fork function generate genvar highz0 highz1 if ifnone incdir include initial inout
+    input instance integer join large liblist library localparam macromodule medium module nand negedge nmos nor
+    noshowcancelled not notif0 notif1 or output parameter pmos posedge primitive pull0 pull1 pulldown pullup
+    pulsestyle_ondetect pulsestyle_onevent rcmos real realtime reg release repeat rnmos rpmos rtran rtranif0 rtranif1
+    scalared showcancelled signed small specify specparam strong0 strong1 supply0 supply1 table task time tran tranif0
+    tranif1 tri tri0 tri1 triand trior trireg unsigned use uwire vectored wait wand weak0 weak1 while wire wor xnor xor
+    always_comb always_ff always_latch bit byte class enum export extends import int interface logic longint package
+    return shortint struct typedef union unique void""".split())
 
 
 @dataclass
@@ -583,6 +597,11 @@ def build_layout(project, selected=None):
     named = {n for sp in splits for n in sp.names.values()}
     for net in sorted(n for n in named if len(parts.get(n, ())) > 1):
         warnings.append(f"Supply net {net} names {len(parts[net])} separate parts of the IO ring")
+    for net in sorted(named):
+        if net in VERILOG_KEYWORDS:
+            warnings.append(f"Supply net {net} is a Verilog keyword")
+        elif EXPORT_NAME_RE.search(net):
+            warnings.append(f"Supply net {net} has the form of a port, wire or instance name of chip_top.sv")
 
     # Package bonding: pads (with a bondpad) to leads in counter-clockwise order, centred on the leads of their side.
     # Pads beyond the last lead of a side take the free leads at the start of the next side, as a bondplan bonds
