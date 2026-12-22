@@ -16,6 +16,7 @@ Entry syntax (one line per entry):
                            IO function (selects the IO cell of the PDK), default guessed
   NAME [16mA]              drive strength of output/tristate/bidirectional cells
   === NAME                 power split: the IO ring is cut here, power domain NAME starts
+  === NAME [vdd]           power split that cuts only these supplies ([vdd], [iovdd], ...)
 Options combine, e.g. ``RFOUT [gsg] {70x70} @125`` or ``DOUT [out] [4mA]``.
 
 RF pads and all pads in GSG groups use the RF settings (pitch, pad size).
@@ -24,7 +25,7 @@ RF pads and all pads in GSG groups use the RF settings (pitch, pad size).
 import math
 import re
 
-from .constants import FUNCTION_TAGS, GROUPS, SPLIT_PREFIX, TAGS, VARIANT_TAGS
+from .constants import FUNCTION_TAGS, GROUPS, POWER_FUNCTIONS, SPLIT_PREFIX, TAGS, VARIANT_TAGS
 
 
 def num(v, default, minimum=1.0):
@@ -67,13 +68,21 @@ FUNCTION_TYPES = {"vdd": "pwr", "iovdd": "pwr", "vss": "gnd", "iovss": "gnd", "a
 def parse_line(line):
     """Parse one editor line. Returns ``None`` for a spacer, else an entry dict.
 
-    A power split line returns ``{"split": True, "domain": name}``.
+    A power split line returns ``{"split": True, "domain": name, "cuts": supplies}``, ``cuts`` ``None`` without a tag.
     """
     t = line.strip()
     if not t:
         return None
     if t.startswith(SPLIT_PREFIX):
-        return {"split": True, "domain": t.strip("= \t")}
+        body, cuts = t.strip("= \t"), set()
+        while True:  # from the right like the tags of a pad, a second tag of one kind stays in the name
+            m = TAG_RE.search(body)
+            if not (m and m.group(1).lower() in POWER_FUNCTIONS and m.group(1).lower() not in cuts):
+                break
+            cuts.add(m.group(1).lower())
+            body = body[:m.start()]
+        return {"split": True, "domain": body.strip("= \t"),
+                "cuts": tuple(f for f in POWER_FUNCTIONS if f in cuts) or None}
     typ = size = pitch = group = function = drive = variant = None
     lock = False
     # read from the right: a second tag or option of one kind ends the reading and stays in the name, a finding
@@ -124,7 +133,7 @@ def has_unknown_option(name):
 def format_entry(e):
     """Inverse of :func:`parse_line` for pad entries (canonical tag order)."""
     if e.get("split"):
-        return f"{SPLIT_PREFIX} {e['domain']}".rstrip()
+        return " ".join([SPLIT_PREFIX] + [e["domain"]] * bool(e["domain"]) + [f"[{c}]" for c in e.get("cuts") or ()])
     parts = [e["name"]]
     if e["type"] and not e.get("auto"):
         parts.append(f"[{TYPE_TAGS[e['type']]}]")

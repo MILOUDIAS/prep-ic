@@ -163,7 +163,7 @@ class MainWindow(QMainWindow):
             "RF groups: <code>RFIN [gsg]</code>, <code>LO [gsgsg]</code>, <code>[gs]</code>, <code>[sg]</code>. "
             "IO function: <code>[in] [out] [tri] [io] [analog] [vdd] [vss] [iovdd] [iovss] [none]</code>, "
             "drive <code>[16mA]</code>. Power split: a line <code>=== NAME</code> cuts the IO ring and starts "
-            "power domain NAME.")
+            "power domain NAME, <code>=== NAME [vdd]</code> or <code>[iovdd]</code> cuts only that supply.")
         hint.setWordWrap(True)
         hint.setStyleSheet(f"color: {pal['muted']};")
         lv.addWidget(hint)
@@ -710,7 +710,8 @@ class MainWindow(QMainWindow):
                 f"{pdk.cell_depth:g} µm IO cells ({pdk.cell_width:g} µm wide), bondpads "
                 f"{pdk.bondpad_w:g}×{pdk.bondpad_h:g} µm. Pad size and IO cell height come from the PDK, "
                 f"pitches snap to {pdk.site:g} µm. "
-                + (f"Power splits leave a {pdk.split_gap:g} µm gap." if pdk.split_gap else "This PDK has no power splits."))
+                + (f"Power splits place a {pdk.split_gap:g} µm power cut cell." if pdk.split_gap
+                   else "This PDK has no power splits."))
         else:
             self.pdk_note.setText("Without a PDK the ring is planned abstractly; select one for IO cells "
                                   "and the LibreLane output.")
@@ -1171,7 +1172,10 @@ class MainWindow(QMainWindow):
         pads = [p for p in self.layout_data.pins if p.tag == tag]
         splits = [sp for sp in self.layout_data.splits if f"{sp.side}:{sp.line}" == tag]
         if splits:
-            self.statusBar().showMessage(f"{SIDE_NAMES[side]}: power split, domain {splits[0].domain} follows")
+            sp = splits[0]
+            self.statusBar().showMessage(f"{SIDE_NAMES[side]}: power split, domain {sp.domain} follows, cuts "
+                                         + " and ".join(self.layout_data.rails[f] for f in sp.cuts)
+                                         + (f" ({sp.master})" if sp.master else ""))
             return
         txt = " · ".join(f"Pin {p.no} {p.name} ({TYPE_NAMES[p.type]}, {FUNCTION_NAMES[p.function]}"
                          + (f", {p.cell}" if p.cell else "") + (f", domain {p.domain}" if p.domain else "")

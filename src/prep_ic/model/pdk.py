@@ -5,6 +5,9 @@
 A PDK profile describes the IO ring of a LibreLane PDK: IO cells per function, cell and
 corner size, seal ring spacing, bondpad and how a power split is made. A package profile
 describes the leads per side in pin number order.
+
+A power split places a power cut cell of the profile's ``split`` entry, whose ``cells`` name
+the supplies each one cuts. The first cell is the one for a split line without a tag.
 """
 
 from __future__ import annotations
@@ -15,7 +18,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from .constants import RAILS
+from .constants import POWER_FUNCTIONS, RAILS
 
 DATA = Path(__file__).resolve().parent.parent / "data"
 
@@ -38,8 +41,8 @@ class Pdk:
     bondpad_h: float
     default_pitch: float
     core_margin: float         # IO ring to core area (core power ring)
-    split_gap: Optional[float]   # gap in the IO ring at a power split, None: this PDK refuses splits
-    split_filler: Optional[str]  # filler master with the width of split_gap
+    split_gap: Optional[float]   # width of a power split in the IO ring, None: this PDK refuses splits
+    split_cells: tuple           # power cut cells of that width, {"cuts": [supply functions], "master": name}
     power_pins: Dict[str, object]  # rail kind to a pin or a list of pins, a cell may name its own "power_pins"
     cells: Dict[str, dict]
     bondpad_default_shift: float = 0.0  # the bond pad of a cell may sit off its centre along the row
@@ -99,6 +102,20 @@ class Pdk:
     def drives(self, function):
         return list(self.cells.get(function, {}).get("drives", []))
 
+    def split_cell(self, cuts=None) -> Optional[Tuple[tuple, str]]:
+        """``(cuts, master)`` of the power cut cell that cuts exactly the supplies ``cuts``, the first one for ``None``.
+
+        ``None`` when the profile has no such cell.
+        """
+        for c in self.split_cells:
+            if cuts is None or set(c["cuts"]) == set(cuts):
+                return tuple(f for f in POWER_FUNCTIONS if f in c["cuts"]), c["master"]
+        return None
+
+    def split_power_pins(self, cuts):
+        """Rail kind → supply pins of a power cut cell: those of ``power_pins`` that the cell does not cut."""
+        return {rail: [p] if isinstance(p, str) else list(p) for rail, p in self.power_pins.items() if rail not in cuts}
+
     def cell(self, function, drive=None, variant=None) -> Optional[Tuple[str, Dict[str, str]]]:
         """``(master, pins)`` of the IO cell for a function, or ``None`` (no cell).
 
@@ -146,12 +163,13 @@ def _pdks():
     out = {}
     for path in sorted((DATA / "pdks").glob("*.json")):
         d = json.loads(path.read_text(encoding="utf-8"))
+        split = d.get("split") or {}
         out[d["name"]] = Pdk(
             name=d["name"], label=d["label"], io_library=d["io_library"], site=d["site"],
             cell_width=d["cell_width"], cell_depth=d["cell_depth"], corner=_pair(d["corner"]),
             edge_spacing=d["edge_spacing"], bondpad_w=d["bondpad"]["w"], bondpad_h=d["bondpad"]["h"],
             default_pitch=d["default_pitch"], core_margin=d["core_margin"],
-            split_gap=(d.get("split") or {}).get("gap"), split_filler=(d.get("split") or {}).get("filler"),
+            split_gap=split.get("gap") if split.get("cells") else None, split_cells=tuple(split.get("cells", ())),
             power_pins=d["power_pins"], cells=d["cells"],
             bondpad_default_shift=d["bondpad"].get("shift", 0.0), ring_cells=tuple(d.get("ring_cells", ())), bondpad_inset=d["bondpad"].get("inset"), rails=d.get("rails", dict(RAILS)),
             ignore_disconnected=tuple(d.get("ignore_disconnected", ())))

@@ -201,6 +201,7 @@ One line per entry. Each side lists its pads as seen on the die: top and bottom 
 | `NAME [schmitt]`, `NAME [noesd]`, `NAME [rfpad]` | another IO cell of the same function, where the PDK has one: a Schmitt trigger input, an analog pad without ESD clamp, the RF pad of the IHP chip templates |
 | `NAME [lock]` | locked pad: it can no longer be dragged and *Optimize Pad Order* leaves it in place |
 | `=== NAME` | power split: cuts the IO ring here and starts power domain `NAME` |
+| `=== NAME [vdd]`, `=== NAME [iovdd]` | power split that cuts only this supply |
 
 Options combine: `RFOUT [gsg] {70x70} @125`, `DOUT[3] [out] [4mA]`. An unknown tag or a malformed option stays in the pad name together with the options left of it, so `A [in] [foo]` is a pad named `A [in] [foo]` and `A {60x}` a pad named `A {60x}`. A size or pitch below 1 µm and `[0mA]` count as malformed. The warning line and `prep-ic check` report it.
 
@@ -209,11 +210,11 @@ Options combine: `RFOUT [gsg] {70x70} @125`, `DOUT[3] [out] [4mA]`. An unknown t
 In *Settings → Technology* choose a PDK (IHP SG13G2, IHP SG13CMOS5L, sky130A or gf180mcuD) and optionally a package from the EUROPRACTICE library.
 
 - **With a PDK** the preview shows the real ring: the seal ring spacing, the IO cells, the corner cells and the bondpads (sizes in [Supported PDKs and Packages](https://github.com/iic-jku/prep-ic#supported-pdks-and-packages)). Function and drive of each pad are set in the *Pin List* or with tags in the editor. The rows of the *Pin List* also show the IO cell, the power domain and the package pin.
-- **Power splits**: an `=== NAME` line leaves a 10 µm gap in the IO ring of an IHP PDK. sky130A and gf180mcuD have no split cell in their profile yet, so there the line stays in the editor and gets a warning. Every ring segment gets its own rails (`VDD_NAME`, `VSS_NAME`, `IOVDD_NAME`, `IOVSS_NAME`), and without splits they are `VDD`, `VSS`, `IOVDD` and `IOVSS`. PREP-IC warns when a domain has no supply pad for one of its rails.
+- **Power splits**: an `=== NAME` line places a 10 µm power cut cell of the IHP IO library in the ring, which cuts `vdd` and `iovdd`. `=== NAME [vdd]` or `=== NAME [iovdd]` cuts only that supply. The grounds `vss` and `iovss` run through every cut, as the ESD protection of the IHP IO cells discharges into `iovss`. sky130A and gf180mcuD have no split cell in their profile yet, so there the line stays in the editor and gets a warning. A supply cut at two or more splits has one net per ring segment, named after the domain the segment starts with (`VDD_NAME`, `IOVDD_NAME`). Every other supply is one net around the ring, `VDD`, `VSS`, `IOVDD` or `IOVSS`. PREP-IC warns when one of these nets has no supply pad, so every domain that a cut creates needs its own `[vdd]` or `[iovdd]` pad, which carries the ESD clamp of that supply.
 - **The LibreLane tab and *File → Export LibreLane Files…*** write:
   - `padring_config.yaml`: `DIE_AREA`, `CORE_AREA`, `PAD_CFG` and the `PAD_SOUTH/EAST/NORTH/WEST` lists, to copy into the LibreLane `config.yaml` (flow `Chip`),
-  - `pad_cfg.tcl`: places the IO cells exactly as planned (LibreLane's default script spreads them evenly), keeps the split gaps free and places a terminal on every pin that `PAD_PLACE_IO_TERMINALS` lists for a cell, where LibreLane's script stops at the first,
-  - `chip_top.sv`: the IO cell instances with the same names, the top-level `*_PAD` ports and the `chip_core` instance,
+  - `pad_cfg.tcl`: places the IO cells and the power cuts exactly as planned (LibreLane's default script spreads them evenly) and places a terminal on every pin that `PAD_PLACE_IO_TERMINALS` lists for a cell, where LibreLane's script stops at the first,
+  - `chip_top.sv`: the IO cell and power cut instances with the same names, the top-level `*_PAD` ports and the `chip_core` instance,
   - `chip_core_template.sv`: the matching core ports, and with macros the instances to create in the core,
   - `macros.yaml` (with macros): `MACROS` with LEF and GDS, the `vh`, `nl`, `pnl`, `lib` and `spef` views found in LibreLane's layout below `final/`, and the instance locations (`i_chip_core.<instance>`),
   - `bondplan_pinout.yaml` (with a package): `PACKAGE_NAME` and `PINOUT` for the bondplan config.
@@ -250,7 +251,7 @@ The *Chip* tab shows the whole chip: the IO ring with the pads, the core area in
 - Differential pairs that are not adjacent.
 - A sensitive pad next to a noisy one. A connected pad takes the class of its macro, the others their type.
 - Overlapping macros, macros outside the core, overlapping halos, and sensitive and noisy macros closer than the minimum distance.
-- A macro without a VDD and a VSS pad of its domain within the distance. IO supplies don't count.
+- A macro without a VDD and a VSS pad on the nets of its domain within the distance. IO supplies don't count.
 
 *Layers* hides the grid, pads, macros, halos, flylines, power domains or pad names, and *Measure* shows distances. *Edit → Undo* and *Redo* (Ctrl+Z, Ctrl+Shift+Z) cover all chip view and macro list actions. Typing in a side editor keeps its own undo while the editor has the focus.
 
@@ -330,9 +331,11 @@ The PDK profiles are taken from the IO cell LEF and the LibreLane IO config of e
 | Seal ring spacing | 140 µm | 140 µm | 0 (added after the ring) | 26 µm |
 | Minimum pad pitch (IO cell width) | 80 µm | 80 µm | 80 µm | 75 µm |
 | Core margin (core power ring) | 45 µm | 45 µm | 100 µm | 61 µm |
-| Power split gap and filler | 10 µm, `sg13g2_Filler2000` | 10 µm, `sg13cmos5l_Filler2000` | none, a split gets a warning | none, a split gets a warning |
+| Power split | 10 µm, `sg13g2_Powercut2000` | 10 µm, `sg13cmos5l_Powercut2000` | none, a split gets a warning | none, a split gets a warning |
 
 A new project starts standard pads at 80 µm, the minimum pitch of the IHP PDKs and sky130A, and RF pads at 100 µm. Selecting a PDK in the GUI raises a pitch below its minimum to 100 µm.
+
+On IHP, a split tagged `[vdd]` places `<lib>_PowercutVdd2000` and one tagged `[iovdd]` places `<lib>_PowercutIOVdd2000`. The power cut cells are in the IHP IO libraries of IIC-OSIC-TOOLS 2026.12 and newer, from [iic-jku/IHP-Open-PDK#86](https://github.com/iic-jku/IHP-Open-PDK/pull/86). IHP's own repository does not have them yet ([IHP-GmbH/IHP-Open-PDK#1422](https://github.com/IHP-GmbH/IHP-Open-PDK/pull/1422)), and with an older PDK the synthesis of `chip_top.sv` stops at the unknown cell.
 
 The IO function of a pad selects its cell (`<lib>` is `sg13g2` or `sg13cmos5l`, the sky130A cells start with `sky130_ef_io__`, the gf180mcuD ones with `gf180mcu_fd_io__`):
 

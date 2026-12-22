@@ -16,7 +16,20 @@
   "core_margin": 45.0,
   "split": {
     "gap": 10.0,
-    "filler": "sg13g2_Filler2000"
+    "cells": [
+      {
+        "cuts": ["vdd", "iovdd"],
+        "master": "sg13g2_Powercut2000"
+      },
+      {
+        "cuts": ["vdd"],
+        "master": "sg13g2_PowercutVdd2000"
+      },
+      {
+        "cuts": ["iovdd"],
+        "master": "sg13g2_PowercutIOVdd2000"
+      }
+    ]
   },
   "power_pins": {
     "vdd": "vdd",
