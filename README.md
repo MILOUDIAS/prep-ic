@@ -198,7 +198,7 @@ One line per entry. Each side lists its pads as seen on the die: top and bottom 
 | `LO [gsgsg]` | differential: GND, LO_P, GND, LO_N, GND |
 | `NAME [in\|out\|tri\|io\|analog\|vdd\|vss\|iovdd\|iovss\|none]` | IO function, selects the IO cell (default guessed from name and type) |
 | `NAME [16mA]` | drive strength of output, tristate and bidirectional cells |
-| `NAME [schmitt]`, `NAME [noesd]`, `NAME [rfpad]` | another IO cell of the same function, where the PDK has one: a Schmitt trigger input, an analog pad without ESD clamp, the RF pad of the IHP chip templates |
+| `NAME [schmitt]`, `NAME [noesd]`, `NAME [rfpad]`, `NAME [padbare]` | another IO cell of the same function or another pin of it, where the PDK has one: a Schmitt trigger input, an analog pad without ESD clamp, the RF pad of the IHP chip templates, the IHP analog pad with the core on `padbare` |
 | `NAME [lock]` | locked pad: it can no longer be dragged and *Optimize Pad Order* leaves it in place |
 | `=== NAME` | power split: cuts the IO ring here and starts power domain `NAME` |
 | `=== NAME [vdd]`, `=== NAME [iovdd]` | power split that cuts only this supply |
@@ -335,7 +335,7 @@ The PDK profiles are taken from the IO cell LEF and the LibreLane IO config of e
 
 A new project starts standard pads at 80 µm, the minimum pitch of the IHP PDKs and sky130A, and RF pads at 100 µm. Selecting a PDK in the GUI raises a pitch below its minimum to 100 µm.
 
-On IHP, a split tagged `[vdd]` places `<lib>_PowercutVdd2000` and one tagged `[iovdd]` places `<lib>_PowercutIOVdd2000`. The power cut cells are in the IHP IO libraries of IIC-OSIC-TOOLS 2026.12 and newer, from [iic-jku/IHP-Open-PDK#86](https://github.com/iic-jku/IHP-Open-PDK/pull/86). IHP's own repository does not have them yet ([IHP-GmbH/IHP-Open-PDK#1422](https://github.com/IHP-GmbH/IHP-Open-PDK/pull/1422)), and with an older PDK the synthesis of `chip_top.sv` stops at the unknown cell.
+On IHP, a split tagged `[vdd]` places `<lib>_PowercutVdd2000` and one tagged `[iovdd]` places `<lib>_PowercutIOVdd2000`. The power cut cells and the pin `padbare` of `IOPadAnalog` are in the IHP IO libraries of IIC-OSIC-TOOLS 2026.12 and newer, from [iic-jku/IHP-Open-PDK#86](https://github.com/iic-jku/IHP-Open-PDK/pull/86). IHP's own repository does not have them yet ([IHP-GmbH/IHP-Open-PDK#1422](https://github.com/IHP-GmbH/IHP-Open-PDK/pull/1422)), and with an older PDK LibreLane's lint of `chip_top.sv` stops at the unknown cell or pin.
 
 The IO function of a pad selects its cell (`<lib>` is `sg13g2` or `sg13cmos5l`, the sky130A cells start with `sky130_ef_io__`, the gf180mcuD ones with `gf180mcu_fd_io__`):
 
@@ -345,13 +345,15 @@ The IO function of a pad selects its cell (`<lib>` is `sg13g2` or `sg13cmos5l`, 
 | `[out]` | `<lib>_IOPadOut<drive>mA` | `gpiov2_pad` | `bi_24t` |
 | `[tri]` | `<lib>_IOPadTriOut<drive>mA` | `gpiov2_pad` | `bi_24t` |
 | `[io]` | `<lib>_IOPadInOut<drive>mA` | `gpiov2_pad` | `bi_24t` |
-| `[analog]` | `<lib>_IOPadAnalog`, with `[rfpad]` `<lib>_ip__rfpad_70x70` | `analog_esd_pad`, with `[noesd]` `analog_noesd_pad` | `asig_5p0` |
+| `[analog]` | `<lib>_IOPadAnalog`, the core on `padres`, with `[padbare]` on `padbare`, with `[rfpad]` `<lib>_ip__rfpad_70x70` | `analog_esd_pad`, with `[noesd]` `analog_noesd_pad` | `asig_5p0` |
 | `[vdd]`, `[vss]` | `<lib>_IOPadVdd`, `<lib>_IOPadVss` | `vccd_lvc_clamped_pad`, `vssd_lvc_clamped_pad` | `dvdd`, `dvss` |
 | `[iovdd]`, `[iovss]` | `<lib>_IOPadIOVdd`, `<lib>_IOPadIOVss` | `vddio_hvc_clamped_pad`, `vssio_hvc_clamped_pad` | `dvdd`, `dvss` |
 | `[none]` | no IO cell | no IO cell | no IO cell |
 | Drive | 4, 16 or 30 mA, default 30 mA | none, a drive tag gets a warning | 24 mA, another drive gets a warning |
 
 The control pins of the sky130A and gf180mcuD cells are tied per function in `chip_top.sv`, so the core ports are the same as for IHP.
+
+On IHP, `[padbare]` wires the core to `padbare` of `IOPadAnalog`, the pad metal itself, and leaves `padres` open, the pin behind the secondary ESD resistor of about 587 Ω. Use it for analog outputs and RF paths, which that resistor loads, and keep `padres` for an input to a gate, which it protects.
 
 On IHP, `[rfpad]` picks the RF pad of the chip templates instead of `IOPadAnalog`, for an `[analog]` pad or the signal pad of a group (`RF [gsg] [rfpad]`): `ip/sg13g2_ip__rfpad_70x70` of [ihp-sg13g2-ams-chip-template](https://github.com/iic-jku/ihp-sg13g2-ams-chip-template) and `ip/sg13cmos5l_ip__rfpad_70x70` of [ihp-sg13cmos5l-ams-chip-template](https://github.com/iic-jku/ihp-sg13cmos5l-ams-chip-template). It is one 80 × 250 µm cell with its own bond pad, ESD and shield, and no series resistor, so the core is wired to `padbare` instead of `padres`. Its bond pad sits where the bondpads of the other cells go, and `pad_cfg.tcl` moves the cell outward by the bondpad depth, checks that its supplies are on nets, places its top-level terminal and gives it no bondpad. `padring_config.yaml` names the four views to add to your `config.yaml`, in `PAD_LEFS`, `PAD_VERILOG_MODELS`, `EXTRA_GDS` and every corner of `LIB`. The README of the IP has the details.
 

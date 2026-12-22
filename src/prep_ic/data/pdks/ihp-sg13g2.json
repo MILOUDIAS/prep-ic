@@ -94,6 +94,15 @@
         "analog": "padres"
       },
       "variants": {
+        "padbare": {
+          "pins": {
+            "pad": "pad",
+            "analog": "padbare"
+          },
+          "ties": {
+            "padres": null
+          }
+        },
         "rfpad": {
           "master": "sg13g2_ip__rfpad_70x70",
           "pins": {

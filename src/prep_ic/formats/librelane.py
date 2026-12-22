@@ -197,7 +197,8 @@ def pad_cfg_tcl(layout, source=""):
 
     pads = [(ROWS[s][1], names.inst[p.no], low(p)) for s in ROW_ORDER for p in _row_pins(layout, s)]
     pads += [(ROWS[rc.side][1], rc.name, _ring_low(layout, rc)) for rc in layout.ring_cells]
-    pads += [(ROWS[sp.side][1], names.cut[k], _ring_low(layout, sp)) for k, sp in enumerate(layout.splits) if k in names.cut]
+    pads += [(ROWS[sp.side][1], names.cut[k], _ring_low(layout, sp))
+             for k, sp in enumerate(layout.splits) if k in names.cut]
     # cells that carry their own bond pad: row, instance, pad pin, supply pins
     own = [(ROWS[s][1], names.inst[p.no], pdk.spec(p.function, p.variant)["pins"]["pad"],
             [q for f in ("iovdd", "iovss", "vdd", "vss") for q in pdk.power_pins_of(p.function, p.variant).get(f, [])])
@@ -538,7 +539,8 @@ def chip_core_template_sv(layout, source="", core_module="chip_core", macros=())
     pdk = _require_pdk(layout)
     names = PadNames(layout)
     sig = _signals(layout, names)
-    ports = [f"    inout wire {r}" for r in dict.fromkeys(layout.rail(f, d) for d in layout.domains for f in ("vdd", "vss"))]
+    ports = [f"    inout wire {r}"
+             for r in dict.fromkeys(layout.rail(f, d) for d in layout.domains for f in ("vdd", "vss"))]
     body = []
     for base, s in sig.items():
         for r in [r for r in pdk.cell(s["function"])[1] if r != "pad"]:

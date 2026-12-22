@@ -471,6 +471,39 @@ class RingCells(unittest.TestCase):
         self.assertEqual(compac_like().layout().ring_cells, [])
 
 
+class IhpPadbare(unittest.TestCase):
+    """``IOPadAnalog`` with the core on ``padbare``, the pad metal without the series resistor of ``padres``."""
+
+    def project(self, pdk="ihp-sg13g2"):
+        p = prep.Project(sides={"L": ["ain[0] [analog] [padbare]", "ain[1] [analog]", "RF [gsg] [padbare]", "VDD", "VSS",
+                                      "IOVDD", "IOVSS"], "T": [], "R": [], "B": []})
+        p.settings.pdk = pdk
+        return p
+
+    def test_tag(self):
+        self.assertEqual(parse_line("OUT [analog] [padbare]")["variant"], "padbare")
+        self.assertEqual(format_entry(parse_line("OUT [analog] [padbare]")), "OUT [analog] [padbare]")
+
+    def test_export(self):
+        for pdk, lib in (("ihp-sg13g2", "sg13g2"), ("ihp-sg13cmos5l", "sg13cmos5l")):
+            lay = self.project(pdk).layout()
+            self.assertEqual(lay.warnings, [], pdk)
+            self.assertEqual({q.cell for q in lay.pins if q.function == "analog"}, {f"{lib}_IOPadAnalog"})
+            sv = chip_top_sv(lay)
+            pads = {m.group(1): m.group(2) for m in re.finditer(rf"{lib}_IOPadAnalog (\w+) \((.*?)\);", sv, re.S)}
+            self.assertIn(".padbare(ain_padres[0]),\n        .padres()", pads["pad_ain_0"])  # the other pin left open
+            self.assertIn(".padres(ain_padres[1])", pads["pad_ain_1"])
+            self.assertNotIn("padbare", pads["pad_ain_1"])
+            self.assertIn(".padbare(RF_padres)", pads["pad_RF"])  # the signal pad of a group
+        plain = self.project()
+        plain.sides["L"] = [line.replace(" [padbare]", "") for line in plain.sides["L"]]
+        self.assertEqual(chip_core_template_sv(self.project().layout()), chip_core_template_sv(plain.layout()))
+
+    def test_only_ihp_has_it(self):
+        p = self.project("sky130A")
+        self.assertIn("Variant padbare ignored for pin 1 ain[0] (analog)", p.layout().warnings)
+
+
 class IhpRfPad(unittest.TestCase):
     """The RF pad of the IHP chip templates: one cell with its own bond pad and no series resistor."""
 
