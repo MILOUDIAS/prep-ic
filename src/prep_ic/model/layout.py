@@ -22,6 +22,7 @@ from .parse import expand, parse_line
 from .pdk import CCW_ORDER, get_package, get_pdk
 
 SPLIT_GAP = 10.0  # µm, gap of a power split without PDK
+SPLIT_CUTS = ("vdd", "iovdd")  # without PDK: what a split line without a tag cuts, and what a split can cut
 
 
 @dataclass
@@ -47,6 +48,7 @@ class Pin:
     cell: str = ""           # IO cell master (with a PDK)
     domain: str = ""         # power domain ("" = single domain)
     package_pin: Optional[int] = None
+    nets: Dict[str, str] = field(default_factory=dict)  # supply function → net of the IO ring at this pad
 
     @property
     def tag(self):
@@ -62,6 +64,7 @@ class RingCell:
     b: float
     master: str
     name: str
+    nets: Dict[str, str] = field(default_factory=dict)  # supply function → net of the IO ring here
 
 
 @dataclass
@@ -71,6 +74,9 @@ class Split:
     domain: str        # domain that starts after the split (in numbering order)
     a: float           # gap along the side
     b: float
+    cuts: Optional[tuple] = SPLIT_CUTS  # supply functions the split cuts, None until build_layout resolves a line
+    master: str = ""   # power cut cell (with a PDK)
+    nets: Dict[str, str] = field(default_factory=dict)  # supply function → net of the IO ring that runs through
 
 
 @dataclass
@@ -100,6 +106,7 @@ class Layout:
     unbonded_leads: List[int] = field(default_factory=list)
     ring_cells: List[RingCell] = field(default_factory=list)
     rails: Dict[str, str] = field(default_factory=lambda: dict(RAILS))  # net name per supply function
+    domain_nets: Dict[str, Dict[str, str]] = field(default_factory=dict)  # power domain → supply function → net
 
     @property
     def area_mm2(self):
@@ -113,8 +120,23 @@ class Layout:
         return [p for p in self.pins if p.side == side]
 
     def rail(self, function, domain):
-        """Net name of a power rail (``vdd``…) in a domain."""
-        return self.rails[function] + (f"_{domain}" if domain else "")
+        """Net name of a power rail (``vdd``…) in a domain, for a domain no split starts as if a split cut it."""
+        nets = self.domain_nets.get(domain)
+        return nets[function] if nets else self.rails[function] + (f"_{domain}" if domain else "")
+
+    def nets_of_domain(self, domain):
+        """Supply function → net at every split that starts ``domain``, more than one where two splits start it."""
+        if not self.splits:
+            return [{f: self.rails[f] for f in POWER_FUNCTIONS}] if not domain else []
+        return [sp.nets for sp in self.splits if sp.domain == domain]
+
+    def supply_nets(self, functions=POWER_FUNCTIONS):
+        """Every net of these supply functions in the IO ring, by domain, then function.
+
+        Each segment of a supply starts at a split, so the splits name all of them, also where two splits start
+        one domain.
+        """
+        return list(dict.fromkeys(nets[f] for d in self.domains for nets in self.nets_of_domain(d) for f in functions))
 
 
 def _add_ring_cells(sides, mode, ring_cells):
@@ -125,6 +147,15 @@ def _add_ring_cells(sides, mode, ring_cells):
                 sides[s][i:i] = [{"line": e["line"], "blank": True, "ring": c, "pads": [], "width": c["width"], "group": None}
                                  for c in ring_cells]
                 return
+
+
+def _cut_cell(pdk, requested):
+    """``(cuts, master)`` for the supplies a split line asks to cut: the cell that cuts exactly these, else the one
+    that cuts most of them and nothing else, else the first cell. Without a PDK any part of SPLIT_CUTS, no master."""
+    cells = ([(tuple(f for f in POWER_FUNCTIONS if f in c["cuts"]), c["master"]) for c in pdk.split_cells] if pdk
+             else [(SPLIT_CUTS, ""), (("vdd",), ""), (("iovdd",), "")])
+    fits = [c for c in cells if requested and set(c[0]) <= set(requested)]
+    return max(fits, key=lambda c: len(c[0])) if fits else cells[0]
 
 
 def _snap(v, grid):
@@ -173,7 +204,7 @@ def build_layout(project, selected=None):
                 entries.append({"line": i, "blank": True, "refused": True, "pads": [], "width": 0.0, "group": None})
                 continue
             if e["split"]:
-                entries.append({"line": i, "blank": True, "split": e["domain"], "pads": [],
+                entries.append({"line": i, "blank": True, "split": e["domain"], "cuts": e["cuts"], "pads": [],
                                 "width": split_gap, "group": None})
                 continue
             if pdk and e["size"]:
@@ -252,14 +283,16 @@ def build_layout(project, selected=None):
                     a, b = cur, cur + e["width"]
                     if REV[mode][s]:
                         a, b = E - b, E - a
-                    sp = Split(s, e["line"], e["split"], a, b)
+                    sp = Split(s, e["line"], e["split"], a, b, e["cuts"])  # the cut is resolved below
                     splits.append(sp)
                     ring_seq.append(sp)
                 if "ring" in e:
                     a, b = cur, cur + e["width"]
                     if REV[mode][s]:
                         a, b = E - b, E - a
-                    ring_cells.append(RingCell(s, a, b, e["ring"]["master"], e["ring"]["name"]))
+                    rc = RingCell(s, a, b, e["ring"]["master"], e["ring"]["name"])
+                    ring_cells.append(rc)
+                    ring_seq.append(rc)
                 cur += e["width"]
 
     # Power domains: a split starts the domain named in its line; the ring is closed, so the
@@ -275,12 +308,47 @@ def build_layout(project, selected=None):
         for item in ring_seq:
             if isinstance(item, Split):
                 current = item.domain
-            else:
+            elif isinstance(item, dict):
                 item["domain"] = current
     else:
         domains = [""]
         for p in pins:
             p["domain"] = ""
+
+    # The power cut cell of each split: a split line without a tag takes the profile's first cell
+    rails = dict(pdk.rails) if pdk else dict(RAILS)
+    for sp in splits:
+        requested = sp.cuts
+        sp.cuts, sp.master = _cut_cell(pdk, requested)
+        if requested and sp.cuts != requested:
+            warnings.append(f"Power split {sp.domain} cannot cut {'/'.join(rails[f] for f in requested)}"
+                            + (f" on {pdk.label}" if pdk else " without a PDK") + f", it cuts "
+                            + "/".join(rails[f] for f in sp.cuts) + (f" with {sp.master}" if sp.master else ""))
+
+    # Nets of the IO ring: a supply cut at two or more splits has one net per segment, named after the domain
+    # the segment starts with. A supply cut once or not at all stays one net around the ring.
+    cut_at = {f: [sp for sp in splits if f in sp.cuts] for f in POWER_FUNCTIONS}
+    owner = {f: cut_at[f][-1].domain if len(cut_at[f]) > 1 else "" for f in POWER_FUNCTIONS}  # the ring is closed
+    segments = {}  # net → (domain that starts it or "" for the whole ring, supply function)
+
+    def ring_nets():
+        nets = {f: rails[f] + (f"_{owner[f]}" if owner[f] else "") for f in POWER_FUNCTIONS}
+        for f in POWER_FUNCTIONS:
+            segments.setdefault(nets[f], (owner[f], f))
+        return nets
+
+    domain_nets = {"": ring_nets()} if not splits else {}  # the first split of each domain
+    for item in ring_seq:
+        if isinstance(item, Split):
+            for f in item.cuts:
+                if len(cut_at[f]) > 1:
+                    owner[f] = item.domain
+            item.nets = ring_nets()
+            domain_nets.setdefault(item.domain, item.nets)
+        elif isinstance(item, RingCell):
+            item.nets = ring_nets()
+        else:
+            item["nets"] = ring_nets()
 
     # IO cells
     for p in pins:
@@ -385,7 +453,7 @@ def build_layout(project, selected=None):
         add(dict(k="text", x=x + w / 2, y=y + h / 2, text=rc.name, size=size, angle=90 if rc.side in "TB" else 0,
                  anchor="center", color="muted", bold=False, tag=""))
 
-    # Power splits: gap in the IO ring and the name of the domain that follows
+    # Power splits: the cut in the IO ring and the name of the domain that follows
     for sp in splits:
         x, y, w, h = cell_rect(sp.side, sp.a, sp.b, d0)
         add(dict(k="rect", x=x, y=y, w=w, h=h, style="split", tag=f"{sp.side}:{sp.line}"))
@@ -478,14 +546,20 @@ def build_layout(project, selected=None):
                 narrow.setdefault(cw, []).append(str(p["no"]))
         for width, nos in narrow.items():
             warnings.append(f"Pitch smaller than the IO cell ({width:g} µm) at pin " + ", ".join(nos))
-        for dom in domains:  # by net: two supply kinds may share one, as on gf180mcuD
-            have = {pdk.rails[p["function"]] for p in pins if p["domain"] == dom and p["function"] in POWER_FUNCTIONS}
-            missing = [r for r in dict.fromkeys(pdk.rails[f] for f in POWER_FUNCTIONS) if r not in have]
-            if missing:
-                where = f"Power domain {dom}" if dom else "The IO ring"
-                warnings.append(f"{where} has no {'/'.join(missing)} pad")
+        # every net of the ring needs a pad, by net: two supply kinds may share one, as on gf180mcuD
+        have = {p["nets"][p["function"]] for p in pins if p["function"] in POWER_FUNCTIONS}
+        order = {d: i for i, d in enumerate(domains)}  # the nets of the whole ring ("") last
+        missing = {}  # domain that starts the net ("" the whole ring) → rail names without a pad
+        for net, (dom, f) in sorted(segments.items(), key=lambda s: order.get(s[1][0], len(order))):
+            if net not in have and rails[f] not in missing.get(dom, []):
+                missing.setdefault(dom, []).append(rails[f])
+        for dom, names in missing.items():
+            warnings.append(f"{'Power domain ' + dom if dom else 'The IO ring'} has no {'/'.join(names)} pad")
     if len(splits) == 1:
         warnings.append("Only one power split: the IO ring is cut once and stays one domain")
+    else:
+        for name in dict.fromkeys(rails[f] for f in POWER_FUNCTIONS if len(cut_at[f]) == 1):
+            warnings.append(f"Only one power split cuts {name}: it stays one net around the IO ring")
     if len(set(sp.domain for sp in splits)) < len(splits):
         warnings.append("Several power splits start the same domain: the ring segments are separate "
                         "but share net names")
@@ -535,7 +609,7 @@ def build_layout(project, selected=None):
                     w=p["w"], h=p["h"], pitch=p["pitch"], grouped=p["grouped"], a=p["a"], b=p["b"],
                     cx=p["cx"], cy=p["cy"], x=p["cx"], y=Hh - p["cy"], function=p["function"],
                     drive=p["drive"], variant=p["variant"], cell=p["cell"], domain=p["domain"],
-                    package_pin=p.get("package_pin")) for p in pins]
+                    package_pin=p.get("package_pin"), nets=p["nets"]) for p in pins]
     per_side = {s: sum(len(e["pads"]) for e in sides[s]) for s in SIDES}
     return Layout(pins=pin_objs, die_width=W, die_height=Hh, core_width=core_w, core_height=core_h,
                   side_length=S, pins_per_side=per_side, counts=counts, warnings=warnings,
@@ -544,4 +618,4 @@ def build_layout(project, selected=None):
                   core_margin=pdk.core_margin if pdk else 0.0,
                   ring_depth=H, row_start={"T": Ctb, "B": Ctb, "L": Clr, "R": Clr}, pdk=pdk.name if pdk else "", package=pkg.name if pkg else "",
                   domains=domains, splits=splits, unbonded_leads=unbonded, ring_cells=ring_cells,
-                  rails=dict(pdk.rails) if pdk else dict(RAILS))
+                  rails=rails, domain_nets=domain_nets)

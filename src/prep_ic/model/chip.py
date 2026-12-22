@@ -175,13 +175,13 @@ def _type_class(typ):
     return "sensitive" if typ in ("ana", "rf") else "noisy" if typ in ("clk", "dig") else None
 
 
-def _supply_name(m, function, domain):
+def _supply_name(m, function, net=""):
+    """The macro's LEF power pin, else the net of a part of the ring, else ``VDD`` or ``VSS``."""
     use = "POWER" if function == "vdd" else "GROUND"
     for p in (m.cache.pins if m.cache else []):
         if p.use == use:
             return p.name
-    base = "VDD" if function == "vdd" else "VSS"
-    return f"{base}_{domain}" if domain else base
+    return net or ("VDD" if function == "vdd" else "VSS")
 
 
 def analyse(project, layout=None) -> ChipCheck:
@@ -267,8 +267,8 @@ def analyse(project, layout=None) -> ChipCheck:
         if f.length > st.max_flyline:
             out.warnings.append(f"Flyline {f.pin} {round(f.length)} µm (limit {st.max_flyline:g} µm)")
 
-    # supplies: a VDD and a VSS pad of the macro's domain within reach, by net: on gf180mcuD the IO supply pads
-    # are the same cells on the core nets
+    # supplies: a VDD and a VSS pad on the nets of the macro's domain within reach. By net: a split may leave a
+    # supply uncut, and on gf180mcuD the IO supply pads are the same cells on the core nets.
     splits = bool(layout.splits)
     for m in macros:
         w, h = m.size()
@@ -276,13 +276,16 @@ def analyse(project, layout=None) -> ChipCheck:
         dom_pins = [q for q in layout.pins if not m.domain or not splits or q.domain == m.domain]
         for function, kind in (("vdd", "VDD"), ("vss", "VSS")):
             on_net = {f for f in POWER_FUNCTIONS if layout.rails[f] == layout.rails[function]}
+            net = layout.rail(function, m.domain) if splits and m.domain else None
+            nets = {n[function] for n in layout.nets_of_domain(m.domain)} or {net}  # where two splits start it
             near = [math.hypot(*(a - b for a, b in zip(_inner_point(layout, q.side, _along(q, layout)), (cx, cy))))
-                    for q in dom_pins if q.function in on_net]
+                    for q in layout.pins if q.function in on_net and (net is None or q.nets.get(q.function) in nets)]
             if near and min(near) <= st.max_supply_dist:
                 continue
-            dom = m.domain if splits and m.domain else "ring"
-            out.warnings.append(f"{m.name}: no {kind} pad of domain {dom} within {st.max_supply_dist:g} µm")
-            out.supplies.append(_suggest(project, layout, m, function, dom_pins, (cx, cy), splits))
+            cut = net is not None and net != layout.rails[function]  # the net of a part of the ring
+            out.warnings.append(f"{m.name}: no {kind} pad of domain {m.domain if cut else 'ring'} within "
+                                f"{st.max_supply_dist:g} µm")
+            out.supplies.append(_suggest(project, layout, m, function, dom_pins, (cx, cy), net if cut else ""))
     if crossed:
         out.warnings.append(f"{len(crossed)} flyline crossing{'s' if len(crossed) > 1 else ''}: " + ", ".join(crossed))
     if out.missing:
@@ -297,9 +300,9 @@ def findings(project) -> List[str]:
     return list(dict.fromkeys(layout.warnings + project.load_warnings + analyse(project, layout).warnings))
 
 
-def _suggest(project, layout, m, function, dom_pins, centre, splits) -> SupplySuggestion:
-    """Next to the domain pad closest to the macro, on the macro's side of it."""
-    name = _supply_name(m, function, m.domain if splits else "")
+def _suggest(project, layout, m, function, dom_pins, centre, net) -> SupplySuggestion:
+    """Next to the domain pad closest to the macro, on the macro's side of it, named after ``net`` if given."""
+    name = _supply_name(m, function, net)
     cx, cy = centre
     if dom_pins:
         q = min(dom_pins, key=lambda q: math.hypot(*(a - b for a, b in

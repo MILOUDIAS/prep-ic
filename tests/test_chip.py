@@ -216,8 +216,32 @@ class AnalyseTests(unittest.TestCase):
         dom = next(q for q in p.layout().pins if q.name == "X").domain
         p.floorplan.macros[0].domain = dom
         s = analyse(p).supplies
-        self.assertEqual([x.name for x in s], [f"VDD_{dom}", f"VSS_{dom}"])
+        self.assertEqual([x.name for x in s], [f"VDD_{dom}", "VSS"])  # the splits cut VDD, the grounds run through
         self.assertEqual({x.side for x in s}, {"L"})  # next to the domain's pad X
+
+    def test_supply_pads_count_by_net(self):
+        p = chip(sides={"L": ["=== ANA", "X"], "R": ["=== DIG", "VDD", "VSS"]}, macros=[box("d", 1400.0, 0.0)])
+        p.floorplan.macros[0].domain = "ANA"
+        w = analyse(p).warnings
+        self.assertIn("d: no VDD pad of domain ANA within 1000 µm", w)  # VDD_DIG is another net
+        self.assertFalse([x for x in w if "no VSS pad" in x])  # VSS runs through both splits
+        p.sides["L"][0] = "=== ANA [iovdd]"
+        p.sides["R"][0] = "=== DIG [iovdd]"
+        self.assertFalse([x for x in analyse(p).warnings if "no VDD pad" in x])  # now VDD runs through as well
+
+    def test_suggested_supply_pad_takes_the_net(self):
+        sides = {"L": ["=== A [vdd]", "X"], "B": ["=== B [vdd]", "Y"], "R": ["=== C [iovdd]", "Z"], "T": ["=== D [iovdd]"]}
+        p = chip(sides=sides, macros=[box("d", 1400.0, 0.0)])
+        p.floorplan.macros[0].domain = "C"  # C cuts only IOVDD, so it sits on the VDD of B
+        c = analyse(p)
+        self.assertEqual([(x.name, x.function) for x in c.supplies], [("VDD_B", "vdd"), ("VSS", "vss")])
+        self.assertIn("d: no VSS pad of domain ring within 1000 µm", c.warnings)
+
+    def test_supply_of_a_domain_two_splits_start(self):
+        sides = {"L": ["=== A [iovdd]", "X"], "B": ["=== B [iovdd]"], "R": ["=== A [vdd]", "VDD", "VSS"], "T": ["=== C [vdd]"]}
+        p = chip(sides=sides, macros=[box("d", 1400.0, 0.0)])
+        p.floorplan.macros[0].domain = "A"  # its first split sits on VDD_C, its second starts VDD_A on the right
+        self.assertFalse([x for x in analyse(p).warnings if "no VDD pad" in x])
 
     def test_no_macros(self):
         c = analyse(prep.Project.example())

@@ -4,10 +4,10 @@
 """LibreLane output: pad ring part of config.yaml, pad_cfg.tcl, chip_top.sv and bondplan PINOUT.
 
 The generated ``pad_cfg.tcl`` replaces LibreLane's ``PAD_CFG`` script: instead of spreading
-the pads evenly it places every IO cell exactly where the planner shows it, keeps a gap in
-the IO ring at each power split and then fills, connects and bonds the ring like the
-original script. ``chip_top.sv`` instantiates the IO cells with the same instance names as
-the PAD_* lists, so both always match.
+the pads evenly it places every IO cell and the power cut cell of each power split exactly
+where the planner shows it, and then fills, connects and bonds the ring like the original
+script. ``chip_top.sv`` instantiates these cells with the same instance names as the PAD_*
+lists, so both always match.
 """
 
 import json
@@ -45,7 +45,14 @@ class PadNames:
         self.inst = {}     # pin no → instance name
         self.port = {}     # pin no → (base, index or None) of the top-level *_PAD port
         self.label = {}    # pin no → die pad label (port or rail net), as the bondplan sees it
+        self.cut = {}      # index in layout.splits → instance of its power cut cell
         self.notes = []
+        doms, seen_doms = Counter(_ident(sp.domain) for sp in layout.splits if sp.master), Counter()
+        for k, sp in enumerate(layout.splits):
+            if sp.master:  # two splits may start one domain
+                ident = _ident(sp.domain)
+                self.cut[k] = f"powercut_{ident}" + (f"_{seen_doms[ident]}" if doms[ident] > 1 else "")
+                seen_doms[ident] += 1
         used_ports = set()
         counts = Counter(_ident(p.name) for p in layout.pins)
         seen = Counter()
@@ -57,7 +64,7 @@ class PadNames:
             seen[ident] += 1
             self.inst[p.no] = f"pad_{ident}" + (f"_{k}" if counts[ident] > 1 else "")
             if p.function in POWER_FUNCTIONS:
-                self.label[p.no] = layout.rail(p.function, p.domain)
+                self.label[p.no] = p.nets[p.function]
                 continue
             m = BUS_RE.match(p.name)
             base, index = (_ident(m.group(1)), int(m.group(2))) if m else (ident, None)
@@ -88,7 +95,7 @@ def _row_pins(layout, side):
 
 
 def _ring_low(layout, rc):
-    """Lower/left edge of a ring cell along its row, die coordinates (origin lower-left)."""
+    """Lower/left edge of a ring cell or a power split along its row, die coordinates (origin lower-left)."""
     start = layout.start(rc.side)
     return start + rc.a if rc.side in "TB" else layout.die_height - (start + rc.b)
 
@@ -102,6 +109,10 @@ def _row_entries(layout, side, names):
     for rc in layout.ring_cells:
         if rc.side == side:
             entries.append((_ring_low(layout, rc) + (rc.b - rc.a) / 2, rc.name, f"{rc.master}, not a pad"))
+    for k, sp in enumerate(layout.splits):
+        if sp.side == side and k in names.cut:
+            entries.append((_ring_low(layout, sp) + (sp.b - sp.a) / 2, names.cut[k],
+                            f"{sp.master}, power split {sp.domain}, cuts {' and '.join(sp.cuts)}"))
     return [(inst, note) for _, inst, note in sorted(entries)]
 
 
@@ -140,18 +151,18 @@ def config_yaml(layout, source=""):
             out.append(f"    {item:<{width}}  # {note}")
         out += ["]", ""]
     domains = layout.domains
-    vdd = [layout.rail("vdd", d) for d in domains]
-    gnd = [layout.rail("vss", d) for d in domains]
-    if len(domains) == 1:
-        out += ["# Core supply nets of the IO ring", f"VDD_NETS: [{vdd[0]}]", f"GND_NETS: [{gnd[0]}]",
+    pairs = list(dict.fromkeys((n["vdd"], n["vss"]) for d in domains for n in layout.nets_of_domain(d)))
+    if len(domains) > 1:
+        out += ["# Power domains: " + ", ".join(domains) + ". Supply nets of the IO ring:",
+                "#   " + ", ".join(sorted(layout.supply_nets()))]
+    if len(pairs) == 1:
+        out += ["# Core supply nets of the IO ring", f"VDD_NETS: [{pairs[0][0]}]", f"GND_NETS: [{pairs[0][1]}]",
                 'VERILOG_POWER_DEFINE: "USE_POWER_PINS"', ""]
-    else:
-        out += ["# Power domains: " + ", ".join(domains) + ". Each ring segment has its own rails:",
-                "#   " + ", ".join(sorted({layout.rail(f, d) for d in domains for f in POWER_FUNCTIONS})),
-                "# Choose which core supply the standard cells use, e.g.:",
-                f"# VDD_NETS: [{', '.join(vdd)}]", f"# GND_NETS: [{', '.join(gnd)}]",
+    else:  # LibreLane pairs the two lists by index and takes the first pair for the standard cells
+        out += ["# Choose the core supplies in pairs, the first pair powers the standard cells, e.g.:",
+                f"# VDD_NETS: [{', '.join(v for v, _ in pairs)}]", f"# GND_NETS: [{', '.join(g for _, g in pairs)}]",
                 'VERILOG_POWER_DEFINE: "USE_POWER_PINS"', ""]
-    used = {p.cell for p in layout.pins} | {rc.master for rc in layout.ring_cells}
+    used = {p.cell for p in layout.pins} | {rc.master for rc in layout.ring_cells} | {sp.master for sp in layout.splits}
     skip = sorted(m for m in pdk.ignore_disconnected if m in used)
     if skip:  # a comment: a key here would replace the user's own list (logos, ID cells)
         out += ["# LibreLane's disconnected pin check has to skip these IO cells. Add them to",
@@ -179,20 +190,15 @@ def config_yaml(layout, source=""):
 def pad_cfg_tcl(layout, source=""):
     pdk = _require_pdk(layout)
     names = PadNames(layout)
-    Hh = layout.die_height
 
     def low(p):  # lower/left edge of the IO cell along its row, die coordinates (origin lower-left)
         return ((p.x if p.side in "TB" else p.y) - pdk.bondpad_shift(p.function, p.variant)
                 - pdk.width_of(p.function, p.variant) / 2)
 
-    def gap_low(sp):
-        if sp.side in "TB":
-            return layout.start(sp.side) + sp.a
-        return Hh - (layout.start(sp.side) + sp.b)
-
     pads = [(ROWS[s][1], names.inst[p.no], low(p)) for s in ROW_ORDER for p in _row_pins(layout, s)]
     pads += [(ROWS[rc.side][1], rc.name, _ring_low(layout, rc)) for rc in layout.ring_cells]
-    gaps = [(ROWS[sp.side][1], gap_low(sp), sp.domain) for sp in layout.splits]
+    pads += [(ROWS[sp.side][1], names.cut[k], _ring_low(layout, sp))
+             for k, sp in enumerate(layout.splits) if k in names.cut]
     # cells that carry their own bond pad: row, instance, pad pin, supply pins
     own = [(ROWS[s][1], names.inst[p.no], pdk.spec(p.function, p.variant)["pins"]["pad"],
             [q for f in ("iovdd", "iovss", "vdd", "vss") for q in pdk.power_pins_of(p.function, p.variant).get(f, [])])
@@ -202,8 +208,8 @@ def pad_cfg_tcl(layout, source=""):
         "#",
         "# LibreLane PAD_CFG script, based on LibreLane's scripts/openroad/common/pad_cfg.tcl",
         "# (Copyright 2025 LibreLane Contributors, Apache-2.0). Differences: the pads are placed at",
-        "# the planned positions, each power split leaves a gap in the IO ring so that",
-        "# connect_by_abutment creates separate rails per power domain, and every pin that",
+        "# the planned positions, each power split places the power cut cell of the PDK so that",
+        "# connect_by_abutment creates separate rails for the supplies it cuts, and every pin that",
         "# PAD_PLACE_IO_TERMINALS lists for a master gets a terminal, not only the first.",
         "",
         "source $::env(SCRIPTS_DIR)/openroad/common/set_global_connections.tcl",
@@ -223,14 +229,10 @@ def pad_cfg_tcl(layout, source=""):
         "    -rotation_vertical $::env(PAD_ROTATION_VERTICAL) \\",
         "    -rotation_corner $::env(PAD_ROTATION_CORNER)",
         "",
-        "# row, instance, lower/left edge in µm (die coordinates)",
+        "# row, instance, lower/left edge in µm (die coordinates): IO cells, ring cells and power cuts",
         "set prp_pads {",
     ]
     out += [f"    {{{row} {inst} {pos:g}}}" for row, inst, pos in pads]
-    out += ["}", "",
-            f"# power splits: row, lower/left edge of the gap in µm, domain after the split ({pdk.split_gap or 0:g} µm gap)",
-            "set prp_gaps {"]
-    out += [f"    {{{row} {pos:g} {dom}}}" for row, pos, dom in gaps]
     out += ["}", ""]
     if own:
         out += [f"# cells with their own bond pad, {pdk.bondpad_h:g} µm further out than the row: row, instance, pad pin, supply pins",
@@ -247,29 +249,10 @@ def pad_cfg_tcl(layout, source=""):
             "    place_pad -row $row -location $pos $inst_name -master [[$inst getMaster] getName]",
             "}",
             "",
-            *([] if pdk.split_filler is None else [
-                "# Temporary blockers keep the split gaps free of fillers",
-                f"set gap_master [$db findMaster {pdk.split_filler}]",
-                "set gap_insts {}",
-                "set i 0",
-                "foreach gap $prp_gaps {",
-                "    lassign $gap row pos domain",
-                "    set name PRP_SPLIT_GAP_$i",
-                "    odb::dbInst_create $block $gap_master $name",
-                f"    place_pad -row $row -location $pos $name -master {pdk.split_filler}",
-                "    lappend gap_insts $name",
-                "    incr i",
-                "}",
-                ""]),
             "place_corners $::env(PAD_CORNER)",
             "foreach row {IO_NORTH IO_SOUTH IO_WEST IO_EAST} {",
             "    place_io_fill -row $row {*}$::env(PAD_FILLERS)",
             "}",
-            *([] if pdk.split_filler is None else [
-                "foreach name $gap_insts {",
-                "    odb::dbInst_destroy [$block findInst $name]",
-                "}",
-                ""]),
             *([] if not own else [
                 "# A cell with its own bond pad is drawn for the place of the bondpads, its rails sit that much further in.",
                 "# place_pad leaves it FIRM in the row, so it is moved outward before connect_by_abutment.",
@@ -435,7 +418,7 @@ def _range(s):
 
 
 def _rails(layout):
-    return list(dict.fromkeys(layout.rail(f, d) for d in layout.domains for f in ("iovdd", "iovss", "vdd", "vss")))
+    return layout.supply_nets(("iovdd", "iovss", "vdd", "vss"))
 
 
 def _tied_pins(cell, inst):
@@ -451,6 +434,13 @@ def _tied_pins(cell, inst):
         else:
             conns.append(f".{pin}({value})")
     return conns, wires
+
+
+def _supply_lines(power):
+    """The supply connections of a cell without other pins, only with USE_POWER_PINS."""
+    if not power:
+        return []
+    return ["`ifdef USE_POWER_PINS"] + [f"        {c}," for c in power[:-1]] + [f"        {power[-1]}", "`endif"]
 
 
 def chip_top_sv(layout, source="", module="chip_top", core_module="chip_core"):
@@ -489,7 +479,7 @@ def chip_top_sv(layout, source="", module="chip_top", core_module="chip_core"):
         master, pins = pdk.cell(p.function, p.drive, p.variant)
         pp = pdk.power_pins_of(p.function, p.variant)
         spec = pdk.spec(p.function, p.variant)
-        power = [f".{pin}({layout.rail(f, p.domain)})" for f in ("iovdd", "iovss", "vdd", "vss") for pin in pp.get(f, [])]
+        power = [f".{pin}({p.nets[f]})" for f in ("iovdd", "iovss", "vdd", "vss") for pin in pp.get(f, [])]
         conns = []
         if p.no in names.port:
             base, index = names.port[p.no]
@@ -514,16 +504,25 @@ def chip_top_sv(layout, source="", module="chip_top", core_module="chip_core"):
 
     for rc in layout.ring_cells:
         cell = next(c for c in pdk.ring_cells if c["name"] == rc.name)
-        power = [f".{pin}({layout.rail(f, '')})" for f, pins in cell["power_pins"].items()
+        power = [f".{pin}({rc.nets[f]})" for f, pins in cell["power_pins"].items()
                  for pin in ([pins] if isinstance(pins, str) else pins)]
-        out += [f"    // {rc.name}: ring cell, not a pad", "    (* keep *)", f"    {rc.master} {rc.name} (", "`ifdef USE_POWER_PINS"]
-        out += [f"        {c}," for c in power[:-1]] + [f"        {power[-1]}", "`endif", "    );", ""]
+        out += [f"    // {rc.name}: ring cell, not a pad", "    (* keep *)", f"    {rc.master} {rc.name} ("]
+        out += _supply_lines(power) + ["    );", ""]
+
+    for k, sp in enumerate(layout.splits):  # the supplies a power cut does not cut run through it
+        if k not in names.cut:
+            continue
+        pins = pdk.split_power_pins(sp.cuts)
+        power = [f".{pin}({sp.nets[f]})" for f in ("iovdd", "iovss", "vdd", "vss") for pin in pins.get(f, [])]
+        out += [f"    // power split {sp.domain}: cuts {' and '.join(sp.cuts)}, not a pad", "    (* keep *)",
+                f"    {sp.master} {names.cut[k]} ("]
+        out += _supply_lines(power) + ["    );", ""]
 
     core = []
     for base, s in sig.items():
         for r in roles_of[base]:
             core.append(f".{base}{CORE_PORT_SUFFIX[r]}({base}_{'PAD' if on_pad(base, r) else NET_SUFFIX[r]})")
-    core_power = [layout.rail(f, d) for d in layout.domains for f in ("vdd", "vss")]
+    core_power = layout.supply_nets(("vdd", "vss"))
     out += [f"    {core_module} i_{core_module} ("]
     out.append("`ifdef USE_POWER_PINS")
     out += [f"        .{r}({r})," for r in core_power[:-1]] + [f"        .{core_power[-1]}({core_power[-1]})" + ("," if core else "")]
@@ -540,7 +539,7 @@ def chip_core_template_sv(layout, source="", core_module="chip_core", macros=())
     pdk = _require_pdk(layout)
     names = PadNames(layout)
     sig = _signals(layout, names)
-    ports = [f"    inout wire {layout.rail(f, d)}" for d in layout.domains for f in ("vdd", "vss")]
+    ports = [f"    inout wire {r}" for r in layout.supply_nets(("vdd", "vss"))]
     body = []
     for base, s in sig.items():
         for r in [r for r in pdk.cell(s["function"])[1] if r != "pad"]:
