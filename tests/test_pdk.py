@@ -349,12 +349,24 @@ class PowerDomains(unittest.TestCase):
         self.assertIn("Supply net VDD names 2 separate parts of the IO ring", p.layout().warnings)
 
     def test_a_net_name_the_export_or_verilog_uses(self):
-        for name, finding in (("clk_PAD", "has the form of a port, wire or instance name of chip_top.sv"),
-                              ("pad_x", "has the form of a port, wire or instance name of chip_top.sv"),
-                              ("module", "is a Verilog keyword")):
+        form = "has the form of a port, wire or instance name of chip_top.sv"
+        for name, finding in [(n, form) for n in ("clk_PAD", "clk_p2c", "d_c2p", "d_c2p_en", "ain_padres", "pad_x",
+                                                  "powercut_x", "i_chip_core")] + \
+                             [("module", "is a SystemVerilog keyword"), ("ref", "is a SystemVerilog keyword")]:
             p = self.template(east=(f"=== ANA [vdd={name}]", "VDDA [vdd]", "=== MAIN [vdd=VDD]"))
             self.assertIn(f"Supply net {name} {finding}", p.layout().warnings)
         self.assertEqual(self.template().layout().warnings, [])
+
+    def test_a_net_name_of_a_core_port(self):
+        port = "has the name of a core port of a signal pad"
+        for name, pad in (("AVDD", "AVDD [analog]"), ("d_oe", "d[0] [io]"), ("sel_i", "sel [in]")):
+            p = self.template(east=(f"=== ANA [vdd={name}]", pad, "VDDA [vdd]", "=== MAIN [vdd=VDD]"))
+            self.assertIn(f"Supply net {name} {port}", p.layout().warnings)
+            self.assertEqual(len(re.findall(rf"\b{name}\b", chip_core_template_sv(p.layout()))), 2)  # the collision
+        p = self.template(east=("=== ANA [vdd=ain_oe]", "ain [analog]", "VDDA [vdd]", "=== MAIN [vdd=VDD]"))
+        self.assertEqual(p.layout().warnings, [])  # an analog pad has no _oe port
+        p = self.template(east=("=== ANA [vdd=VDDA]", "VSS [analog]", "VDDA [vdd]", "=== MAIN [vdd=VDD]"))
+        self.assertIn(f"Supply net VSS {port}", p.layout().warnings)  # a net no tag names as well
 
     def test_a_name_on_a_supply_cut_once(self):
         p = self.template(east=("=== ANA [vdd=VDDA]", "ain[0] [analog]", "=== MAIN [iovdd]"))
@@ -979,15 +991,21 @@ class LibreLaneOutput(unittest.TestCase):
         p = PowerDomains().template()
         pins = [MacroPin("VPWR", "INOUT", "POWER", 0, 0), MacroPin("VGND", "INOUT", "GROUND", 0, 0),
                 MacroPin("AGND", "INOUT", "GROUND", 0, 0)]
+        two = [MacroPin("VPWR", "INOUT", "POWER", 0, 0), MacroPin("VPWR2", "INOUT", "POWER", 0, 0),
+               MacroPin("VGND", "INOUT", "GROUND", 0, 0)]
         p.floorplan.macros = [Macro("inverter2", cache=MacroDef("inverter_top", 100.0, 100.0, pins), path="x"),
                               Macro("dig", cache=MacroDef("dig", 100.0, 100.0), path="y"),
                               Macro("box", cache=MacroDef("box", 100.0, 100.0)),  # a placeholder, no instance
-                              Macro("old", cache=MacroDef("old", 100.0, 100.0), path="z")]
-        for m, domain in zip(p.floorplan.macros, ("ANA", "MAIN", "ANA", "GONE")):
+                              Macro("old", cache=MacroDef("old", 100.0, 100.0), path="z"),
+                              Macro("two", cache=MacroDef("two", 100.0, 100.0, two), path="w"),
+                              Macro("bare", cache=MacroDef("bare", 100.0, 100.0), path="v")]  # no supply pins in LEF
+        for m, domain in zip(p.floorplan.macros, ("ANA", "MAIN", "ANA", "GONE", "ANA", "ANA")):
             m.domain = domain
         cfg = librelane_files(p)["padring_config.yaml"]
         self.assertIn('# PDN_MACRO_CONNECTIONS:\n# - "i_chip_core.inverter2 VDDA VSS VPWR VGND"\n'
-                      '# - "i_chip_core.inverter2 VDDA VSS VPWR AGND"\n#', cfg)
+                      '# - "i_chip_core.inverter2 VDDA VSS VPWR AGND"\n'
+                      '# - "i_chip_core.two VDDA VSS VPWR VGND"\n# - "i_chip_core.two VDDA VSS VPWR2 VGND"\n'
+                      '# - "i_chip_core.bare VDDA VSS VDD VSS"\n#', cfg)
         for m in ("dig", "box", "old"):  # on the first pair, no LEF, a domain no split starts
             self.assertNotIn(f"i_chip_core.{m} ", cfg)
         self.assertIn("# 45 µm core margin, or keep a domain off the rings with straps in pdn_cfg.tcl.", cfg)

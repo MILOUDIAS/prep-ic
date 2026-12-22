@@ -17,7 +17,8 @@ from collections import Counter, OrderedDict
 from pathlib import Path
 
 from .. import __version__
-from ..model.constants import POWER_FUNCTIONS, SIDE_NAMES
+from ..model.constants import CORE_PORT_SUFFIX, POWER_FUNCTIONS, SIDE_NAMES
+from ..model.parse import BUS_RE, verilog_ident as _ident
 from ..model.pdk import get_package, get_pdk
 from .files import text_bytes, write_all
 
@@ -28,15 +29,7 @@ ROWS = {"B": ("PAD_SOUTH", "IO_SOUTH"), "R": ("PAD_EAST", "IO_EAST"),
 ROW_ORDER = ("B", "R", "T", "L")
 # core-side net suffix per pin role
 NET_SUFFIX = {"in": "p2c", "out": "c2p", "oe": "c2p_en", "analog": "padres"}
-CORE_PORT_SUFFIX = {"in": "_i", "out": "_o", "oe": "_oe", "analog": ""}
 CORE_PORT_DIR = {"in": "input", "out": "output", "oe": "output", "analog": "inout"}
-BUS_RE = re.compile(r"^(.*?)\[(\d+)\]$")
-
-
-def _ident(text):
-    t = re.sub(r"\W", "_", text.strip()).strip("_") or "pad"
-    return "p_" + t if t[0].isdigit() else t
-
 
 class PadNames:
     """Instance, port and net names of all pads (shared by every generated file)."""
@@ -128,7 +121,7 @@ def _macro_connections(layout, macros, primary):
     """``PDN_MACRO_CONNECTIONS`` entries of the macros whose domain is not on the ``primary`` pair of supplies."""
     out = []
     for m in macros:
-        if m.placeholder or m.domain not in layout.domains or not layout.splits:  # a domain no split starts has no nets
+        if m.placeholder or m.domain not in layout.domains:  # a domain no split starts has no nets
             continue
         vdd, vss = layout.rail("vdd", m.domain), layout.rail("vss", m.domain)
         if (vdd, vss) == primary:

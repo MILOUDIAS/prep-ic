@@ -29,6 +29,12 @@ import re
 from .constants import FUNCTION_TAGS, GROUPS, POWER_FUNCTIONS, SPLIT_PREFIX, TAGS, VARIANT_TAGS
 
 
+def verilog_ident(text):
+    """Verilog identifier the LibreLane export makes of a pad name."""
+    t = re.sub(r"\W", "_", text.strip()).strip("_") or "pad"
+    return "p_" + t if t[0].isdigit() else t
+
+
 def num(v, default, minimum=1.0):
     """Parse a number (comma or point as decimal separator); fall back to ``default``."""
     try:
@@ -63,6 +69,7 @@ TAG_RE = re.compile(r"\s*\[([A-Za-z0-9]+)\]\s*$")
 SPLIT_TAG_RE = re.compile(r"\s*\[([A-Za-z]+)(?:=([A-Za-z_][A-Za-z0-9_]*))?\]\s*$")  # [vdd] or [vdd=VDDA]
 DRIVE_RE = re.compile(r"(\d+)ma", re.I)
 BUS_INDEX_RE = re.compile(r"\[[0-9]+\]")
+BUS_RE = re.compile(r"^(.*?)\[(\d+)\]$")
 TYPE_TAGS = {"pwr": "p", "gnd": "g", "ana": "a", "rf": "rf", "dig": "d", "clk": "c", "nc": "nc"}
 FUNCTION_TYPES = {"vdd": "pwr", "iovdd": "pwr", "vss": "gnd", "iovss": "gnd", "analog": "ana", "none": "nc"}
 
