@@ -17,6 +17,7 @@ Entry syntax (one line per entry):
   NAME [16mA]              drive strength of output/tristate/bidirectional cells
   === NAME                 power split: the IO ring is cut here, power domain NAME starts
   === NAME [vdd]           power split that cuts only these supplies ([vdd], [iovdd], ...)
+  === NAME [vdd=VDDA] @5   ... names the net of the segment it starts, and is a 5 µm cut
 Options combine, e.g. ``RFOUT [gsg] {70x70} @125`` or ``DOUT [out] [4mA]``.
 
 RF pads and all pads in GSG groups use the RF settings (pitch, pad size).
@@ -59,6 +60,7 @@ _NUM = r"(\d+(?:[.,]\d+)?)"
 SIZE_RE = re.compile(r"\s*\{\s*" + _NUM + r"\s*[x×*]\s*" + _NUM + r"\s*\}\s*$", re.I)
 PITCH_RE = re.compile(r"\s*@\s*" + _NUM + r"\s*$")
 TAG_RE = re.compile(r"\s*\[([A-Za-z0-9]+)\]\s*$")
+SPLIT_TAG_RE = re.compile(r"\s*\[([A-Za-z]+)(?:=([A-Za-z_][A-Za-z0-9_]*))?\]\s*$")  # [vdd] or [vdd=VDDA]
 DRIVE_RE = re.compile(r"(\d+)ma", re.I)
 BUS_INDEX_RE = re.compile(r"\[[0-9]+\]")
 TYPE_TAGS = {"pwr": "p", "gnd": "g", "ana": "a", "rf": "rf", "dig": "d", "clk": "c", "nc": "nc"}
@@ -68,21 +70,30 @@ FUNCTION_TYPES = {"vdd": "pwr", "iovdd": "pwr", "vss": "gnd", "iovss": "gnd", "a
 def parse_line(line):
     """Parse one editor line. Returns ``None`` for a spacer, else an entry dict.
 
-    A power split line returns ``{"split": True, "domain": name, "cuts": supplies}``, ``cuts`` ``None`` without a tag.
+    A power split line returns ``{"split": True, "domain": name, "cuts": supplies, "names": nets, "width": µm}``:
+    ``cuts`` is ``None`` without a tag, ``names`` maps a supply to the net a tag ``[vdd=NET]`` gives it.
     """
     t = line.strip()
     if not t:
         return None
     if t.startswith(SPLIT_PREFIX):
-        body, cuts = t.strip("= \t"), set()
-        while True:  # from the right like the tags of a pad, a second tag of one kind stays in the name
-            m = TAG_RE.search(body)
-            if not (m and m.group(1).lower() in POWER_FUNCTIONS and m.group(1).lower() not in cuts):
-                break
-            cuts.add(m.group(1).lower())
-            body = body[:m.start()]
+        body, cuts, names, width = t.strip("= \t"), set(), {}, None
+        while True:  # from the right like the options of a pad, a second one of a kind stays in the name
+            m = SPLIT_TAG_RE.search(body)
+            if m and m.group(1).lower() in POWER_FUNCTIONS and m.group(1).lower() not in cuts:
+                cuts.add(m.group(1).lower())
+                if m.group(2):
+                    names[m.group(1).lower()] = m.group(2)
+                body = body[:m.start()]
+                continue
+            m = PITCH_RE.search(body)
+            if m and num(m.group(1), 0) and width is None:
+                width = num(m.group(1), 1)
+                body = body[:m.start()]
+                continue
+            break
         return {"split": True, "domain": body.strip("= \t"),
-                "cuts": tuple(f for f in POWER_FUNCTIONS if f in cuts) or None}
+                "cuts": tuple(f for f in POWER_FUNCTIONS if f in cuts) or None, "names": names, "width": width}
     typ = size = pitch = group = function = drive = variant = None
     lock = False
     # read from the right: a second tag or option of one kind ends the reading and stays in the name, a finding
@@ -133,7 +144,10 @@ def has_unknown_option(name):
 def format_entry(e):
     """Inverse of :func:`parse_line` for pad entries (canonical tag order)."""
     if e.get("split"):
-        return " ".join([SPLIT_PREFIX] + [e["domain"]] * bool(e["domain"]) + [f"[{c}]" for c in e.get("cuts") or ()])
+        names = e.get("names") or {}
+        return " ".join([SPLIT_PREFIX] + [e["domain"]] * bool(e["domain"])
+                        + [f"[{c}={names[c]}]" if c in names else f"[{c}]" for c in e.get("cuts") or ()]
+                        + ([f"@{e['width']:g}"] if e.get("width") else []))
     parts = [e["name"]]
     if e["type"] and not e.get("auto"):
         parts.append(f"[{TYPE_TAGS[e['type']]}]")

@@ -124,7 +124,23 @@ def _header(comment, layout, pdk, source):
 
 # ---------------------------------------------------------------- config.yaml
 
-def config_yaml(layout, source=""):
+def _macro_connections(layout, macros, primary):
+    """``PDN_MACRO_CONNECTIONS`` entries of the macros whose domain is not on the ``primary`` pair of supplies."""
+    out = []
+    for m in macros:
+        if m.placeholder or not m.domain or not layout.splits:
+            continue
+        vdd, vss = layout.rail("vdd", m.domain), layout.rail("vss", m.domain)
+        if (vdd, vss) == primary:
+            continue
+        pins = m.cache.pins if m.cache else []
+        gnd = next((q.name for q in pins if q.use == "GROUND"), "VSS")
+        out += [f"{CORE_INSTANCE}.{m.name} {vdd} {vss} {pin} {gnd}"
+                for pin in [q.name for q in pins if q.use == "POWER"] or ["VDD"]]
+    return out
+
+
+def config_yaml(layout, source="", macros=()):
     pdk = _require_pdk(layout)
     names = PadNames(layout)
     W, Hh, m = layout.die_width, layout.die_height, layout.ring_depth + pdk.core_margin
@@ -152,6 +168,8 @@ def config_yaml(layout, source=""):
         out += ["]", ""]
     domains = layout.domains
     pairs = list(dict.fromkeys((n["vdd"], n["vss"]) for d in domains for n in layout.nets_of_domain(d)))
+    pads = Counter((p.nets["vdd"], p.nets["vss"]) for p in layout.pins)
+    pairs.sort(key=lambda pair: -pads[pair])  # the pair of the most pads first, mostly that of the logic
     if len(domains) > 1:
         out += ["# Power domains: " + ", ".join(domains) + ". Supply nets of the IO ring:",
                 "#   " + ", ".join(sorted(layout.supply_nets()))]
@@ -160,7 +178,14 @@ def config_yaml(layout, source=""):
                 'VERILOG_POWER_DEFINE: "USE_POWER_PINS"', ""]
     else:  # LibreLane pairs the two lists by index and takes the first pair for the standard cells
         out += ["# Choose the core supplies in pairs, the first pair powers the standard cells, e.g.:",
-                f"# VDD_NETS: [{', '.join(v for v, _ in pairs)}]", f"# GND_NETS: [{', '.join(g for _, g in pairs)}]",
+                f"# VDD_NETS: [{', '.join(v for v, _ in pairs)}]", f"# GND_NETS: [{', '.join(g for _, g in pairs)}]"]
+        connections = _macro_connections(layout, macros, pairs[0])
+        if connections:
+            out += ["# A macro on another pair needs a line of its own,"
+                    " or LibreLane ties its supply pins to the first:",
+                    "# PDN_MACRO_CONNECTIONS:"] + [f'# - "{c}"' for c in connections]
+        out += ["# LibreLane's PDN gives each further VDD net a core ring of its own. Fit the rings into the",
+                f"# {pdk.core_margin:g} µm core margin, or keep a domain off the rings with straps in pdn_cfg.tcl.",
                 'VERILOG_POWER_DEFINE: "USE_POWER_PINS"', ""]
     used = {p.cell for p in layout.pins} | {rc.master for rc in layout.ring_cells} | {sp.master for sp in layout.splits}
     skip = sorted(m for m in pdk.ignore_disconnected if m in used)
@@ -685,7 +710,7 @@ def librelane_files(project, source="", out_dir=None):
     """All generated files as ``{filename: text}``; the bondplan only with a package."""
     layout = project.layout()
     files = {
-        "padring_config.yaml": config_yaml(layout, source),
+        "padring_config.yaml": config_yaml(layout, source, macros=project.floorplan.macros),
         "pad_cfg.tcl": pad_cfg_tcl(layout, source),
         "chip_top.sv": chip_top_sv(layout, source),
         "chip_core_template.sv": chip_core_template_sv(layout, source, macros=project.floorplan.macros),

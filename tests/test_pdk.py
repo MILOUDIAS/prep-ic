@@ -49,7 +49,7 @@ class Syntax(unittest.TestCase):
     def test_function_drive_split(self):
         e = parse_line("DOUT[3] [out] [16mA] @120")
         self.assertEqual((e["name"], e["function"], e["drive"], e["pitch"]), ("DOUT[3]", "out", 16, 120.0))
-        self.assertEqual(parse_line("=== ANA"), {"split": True, "domain": "ANA", "cuts": None})
+        self.assertEqual(parse_line("=== ANA"), {"split": True, "domain": "ANA", "cuts": None, "names": {}, "width": None})
         self.assertEqual(parse_line("---")["name"], "---")  # old NC notation still a pad
 
     def test_split_tags(self):
@@ -59,8 +59,15 @@ class Syntax(unittest.TestCase):
         e = parse_line("=== ANA [vdd] [vdd]")  # a second tag of one kind stays in the name, a finding
         self.assertEqual((e["domain"], e["cuts"]), ("ANA [vdd]", ("vdd",)))
         self.assertEqual((parse_line("=== ANA [in]")["domain"], parse_line("=== ANA [in]")["cuts"]), ("ANA [in]", None))
-        for line in ("=== ANA", "=== ANA [vdd]", "=== ANA [vdd] [iovdd]", "=== [iovdd]", "==="):
+        for line in ("=== ANA", "=== ANA [vdd]", "=== ANA [vdd] [iovdd]", "=== [iovdd]", "===", "=== ANA [vdd=VDDA] @5",
+                     "=== ANA [vdd=VDDA] [iovdd=IOVDDA]", "=== @20"):
             self.assertEqual(format_entry(parse_line(line)), line)
+
+    def test_split_net_names_and_width(self):
+        e = parse_line("=== ANA @5 [VDD=VDDA]")
+        self.assertEqual((e["domain"], e["cuts"], e["names"], e["width"]), ("ANA", ("vdd",), {"vdd": "VDDA"}, 5.0))
+        self.assertEqual(parse_line("=== ANA [vdd=1V]")["domain"], "ANA [vdd=1V]")  # no identifier, stays in the name
+        self.assertEqual(parse_line("=== ANA @0")["domain"], "ANA @0")
 
     def test_variant_tags(self):
         self.assertEqual(parse_line("CK [in] [schmitt]")["variant"], "schmitt")
@@ -303,6 +310,50 @@ class PowerDomains(unittest.TestCase):
         p.sides["R"][0] = "=== ANA [vdd]"
         self.assertEqual([sp.cuts for sp in p.layout().splits], [("vdd",), ("vdd", "iovdd")])
 
+    def template(self, east=("=== ANA [vdd=VDDA] @5", "ain[0] [analog]", "VDDA [vdd]", "=== MAIN [vdd=VDD] @5")):
+        """The split of the template's tutorial: VDDA on part of the east side, VDD on the rest of the ring."""
+        p = prep.Project(sides={"L": ["clk [in]", "VDD", "VSS", "IOVDD", "IOVSS"], "B": ["o[0] [out]", "o[1] [out]"],
+                                "R": list(east), "T": ["o[2] [out]"]})
+        p.settings.pdk = "ihp-sg13g2"
+        return p
+
+    def test_named_nets_of_the_template_split(self):
+        lay = self.template().layout()
+        self.assertEqual(lay.warnings, [])
+        self.assertEqual([(sp.master, sp.b - sp.a) for sp in lay.splits], [("sg13g2_PowercutVdd1000", 5.0)] * 2)
+        nets = {q.name: q.nets["vdd"] for q in lay.pins}
+        self.assertEqual((nets["ain[0]"], nets["VDDA"], nets["clk"], nets["o[2]"]), ("VDDA", "VDDA", "VDD", "VDD"))
+        self.assertEqual(lay.supply_nets(), ["VDDA", "VSS", "IOVDD", "IOVSS", "VDD"])
+        sv = chip_top_sv(lay)
+        self.assertIn("sg13g2_PowercutVdd1000 powercut_ANA (", sv)
+        self.assertNotIn("VDD_", sv)
+        cfg = config_yaml(lay)
+        self.assertIn("# VDD_NETS: [VDD, VDDA]\n# GND_NETS: [VSS, VSS]\n", cfg)  # the pair of the most pads first
+
+    def test_a_named_net_with_a_supply_pad_missing(self):
+        p = self.template(east=("=== ANA [vdd=VDDA]", "ain[0] [analog]", "=== MAIN [vdd=VDD]"))
+        self.assertIn("Power domain ANA has no VDD pad", p.layout().warnings)
+
+    def test_a_split_width_the_pdk_has_no_cell_for(self):
+        p = self.template(east=("=== ANA [vdd=VDDA] @7", "ain[0] [analog]", "VDDA [vdd]", "=== MAIN [vdd=VDD]"))
+        lay = p.layout()
+        self.assertIn("Power split ANA: IHP SG13G2 has no 7 µm power cut, it is 10 µm wide", lay.warnings)
+        self.assertEqual([sp.master for sp in lay.splits], ["sg13g2_PowercutVdd2000"] * 2)
+        p.settings.pdk = ""
+        self.assertEqual([sp.b - sp.a for sp in p.layout().splits], [7.0, 10.0])  # any width without a PDK
+
+    def test_a_net_name_on_two_parts_of_the_ring(self):
+        p = self.template(east=("=== ANA [vdd=VDDA]", "VDDA [vdd]", "=== MAIN [vdd=VDD]", "=== B [vdd=VDDA]", "X"))
+        self.assertIn("Supply net VDDA names 2 separate parts of the IO ring", p.layout().warnings)
+        p = self.template(east=("=== ANA [iovdd=VDD]", "VDDA [vdd]", "=== MAIN [iovdd]"))  # VDD runs uncut as well
+        self.assertIn("Supply net VDD names 2 separate parts of the IO ring", p.layout().warnings)
+
+    def test_a_name_on_a_supply_cut_once(self):
+        p = self.template(east=("=== ANA [vdd=VDDA]", "ain[0] [analog]", "=== MAIN [iovdd]"))
+        lay = p.layout()
+        self.assertEqual({q.nets["vdd"] for q in lay.pins}, {"VDDA"})  # one net around the ring, by its name
+        self.assertIn("Only one power split cuts VDD: it stays one net around the IO ring", lay.warnings)
+
     def test_two_splits_start_one_domain_with_other_cuts(self):
         p = prep.Project(sides={"L": ["=== A [vdd]"], "B": ["=== B [vdd]"], "R": ["=== A [iovdd]"], "T": ["=== C [iovdd]"]})
         for s in "LBRT":
@@ -368,9 +419,11 @@ class SplitPerPdk(unittest.TestCase):
             pdk = pdk_model.get_pdk(name)
             lib = name[4:]
             self.assertEqual(pdk.split_gap, 10.0)
-            self.assertEqual([(c["cuts"], c["master"]) for c in pdk.split_cells],
+            self.assertEqual([(c["cuts"], pdk.split_master(c["master"], pdk.split_gap)) for c in pdk.split_cells],
                              [(["vdd", "iovdd"], f"{lib}_Powercut2000"), (["vdd"], f"{lib}_PowercutVdd2000"),
                               (["iovdd"], f"{lib}_PowercutIOVdd2000")])  # the first for a line without a tag
+            self.assertEqual({w: pdk.split_master("x{w}", w) for w in pdk.split_widths},
+                             {5.0: "x1000", 10.0: "x2000", 20.0: "x4000", 50.0: "x10000"})
         tcl = pad_cfg_tcl(compac_like(split=True).layout())
         self.assertNotIn("PRP_SPLIT_GAP", tcl)  # no gap that leaves the grounds of two domains apart
         self.assertIn("{IO_EAST powercut_ANA 445}", tcl)  # where 0.2.2 left its gaps
@@ -913,6 +966,20 @@ class LibreLaneOutput(unittest.TestCase):
             self.assertIn("# - sg13g2_Powercut2000", config_yaml(compac_like(split=True).layout()))
             self.assertNotIn("Powercut", config_yaml(compac_like().layout()))
 
+    def test_pdn_hints_for_a_macro_on_another_pair(self):
+        from prep_ic.model.floorplan import Macro, MacroDef, MacroPin
+        p = PowerDomains().template()
+        pins = [MacroPin("VPWR", "INOUT", "POWER", 0, 0), MacroPin("VGND", "INOUT", "GROUND", 0, 0)]
+        p.floorplan.macros = [Macro("inverter2", cache=MacroDef("inverter_top", 100.0, 100.0, pins), path="x"),
+                              Macro("dig", cache=MacroDef("dig", 100.0, 100.0), path="y")]
+        p.floorplan.macros[0].domain = "ANA"
+        p.floorplan.macros[1].domain = "MAIN"
+        cfg = librelane_files(p)["padring_config.yaml"]
+        self.assertIn('# PDN_MACRO_CONNECTIONS:\n# - "i_chip_core.inverter2 VDDA VSS VPWR VGND"\n', cfg)
+        self.assertNotIn("i_chip_core.dig", cfg)  # on the first pair
+        self.assertIn("# 45 µm core margin, or keep a domain off the rings with straps in pdn_cfg.tcl.", cfg)
+        self.assertNotIn("PDN_MACRO", config_yaml(compac_like().layout()))
+
     def test_power_cut_in_the_row_list(self):
         east = config_yaml(compac_like(split=True).layout()).split("PAD_EAST: [")[1].split("\n]")[0]
         self.assertIn('"powercut_ANA",', east)
@@ -922,7 +989,7 @@ class LibreLaneOutput(unittest.TestCase):
     def test_core_supplies_of_the_domains(self):
         p = compac_like(split=True)
         cfg = config_yaml(p.layout())
-        self.assertIn("# VDD_NETS: [VDD_ANA, VDD_MAIN]\n# GND_NETS: [VSS, VSS]\n", cfg)  # LibreLane pairs them by index
+        self.assertIn("# VDD_NETS: [VDD_MAIN, VDD_ANA]\n# GND_NETS: [VSS, VSS]\n", cfg)  # by index, most pads first
         self.assertIn("#   IOVDD_ANA, IOVDD_MAIN, IOVSS, VDD_ANA, VDD_MAIN, VSS\n", cfg)
         core = chip_core_template_sv(p.layout())
         self.assertEqual(re.findall(r"inout wire (\w+)", core), ["VDD_ANA", "VSS", "VDD_MAIN"])
