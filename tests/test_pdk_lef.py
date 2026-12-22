@@ -54,13 +54,15 @@ class ProfilesAgainstLef(unittest.TestCase):
                     supplies = {q for pins in ring.get("power_pins", {}).values() for q in pins}
                     self.assertLessEqual(supplies, macros[ring["master"]][2])
             for cut in pdk.split_cells:
-                with self.subTest(pdk=name, cut=cut["master"]):
-                    self.assertIn(cut["master"], macros)
-                    w, _, pins = macros[cut["master"]]
-                    self.assertEqual(w, pdk.split_gap)
-                    # exactly the supplies it does not cut, so chip_top.sv connects every pin it has
-                    self.assertEqual(pins, {q for rail in pdk.split_power_pins(cut["cuts"]).values() for q in rail})
-                    checked += 1
+                for width in sorted(set(pdk.split_widths) | {pdk.split_gap}):
+                    master = pdk.split_master(cut["master"], width)
+                    with self.subTest(pdk=name, cut=master):
+                        self.assertIn(master, macros)
+                        w, _, pins = macros[master]
+                        self.assertEqual(w, width)
+                        # exactly the supplies it does not cut, so chip_top.sv connects every pin it has
+                        self.assertEqual(pins, {q for rail in pdk.split_power_pins(cut["cuts"]).values() for q in rail})
+                        checked += 1
             for function, cell in pdk.cells.items():
                 for master, roles, ties in masters(cell):
                     with self.subTest(pdk=name, master=master, roles=roles):

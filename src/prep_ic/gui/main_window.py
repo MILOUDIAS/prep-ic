@@ -163,7 +163,8 @@ class MainWindow(QMainWindow):
             "RF groups: <code>RFIN [gsg]</code>, <code>LO [gsgsg]</code>, <code>[gs]</code>, <code>[sg]</code>. "
             "IO function: <code>[in] [out] [tri] [io] [analog] [vdd] [vss] [iovdd] [iovss] [none]</code>, "
             "drive <code>[16mA]</code>. Power split: a line <code>=== NAME</code> cuts the IO ring and starts "
-            "power domain NAME, <code>=== NAME [vdd]</code> or <code>[iovdd]</code> cuts only that supply.")
+            "power domain NAME, <code>=== NAME [vdd]</code> or <code>[iovdd]</code> cuts only that supply, "
+            "<code>[vdd=VDDA]</code> names its net, <code>@5</code> sets its width.")
         hint.setWordWrap(True)
         hint.setStyleSheet(f"color: {pal['muted']};")
         lv.addWidget(hint)

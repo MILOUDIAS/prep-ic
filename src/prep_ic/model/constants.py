@@ -32,6 +32,8 @@ FUNCTION_TAGS = {"in": "in", "out": "out", "tri": "tri", "io": "inout", "inout":
 # a tag that picks another IO cell of the same function or another pin of it, if the PDK has one
 VARIANT_TAGS = ("schmitt", "noesd", "rfpad", "padbare")
 POWER_FUNCTIONS = ("vdd", "vss", "iovdd", "iovss")
+# core port of chip_top.sv per pin role of an IO cell: <base><suffix>
+CORE_PORT_SUFFIX = {"in": "_i", "out": "_o", "oe": "_oe", "analog": ""}
 # Rail names of the IO ring; with power domains they get a "_<domain>" suffix
 RAILS = {"vdd": "VDD", "vss": "VSS", "iovdd": "IOVDD", "iovss": "IOVSS"}
 SPLIT_PREFIX = "==="  # editor line "=== NAME" splits the IO ring and starts power domain NAME

@@ -105,7 +105,7 @@ class AnalyseTests(unittest.TestCase):
             self.assertFalse(any("Unknown tag" in w for w in warnings), line)
 
     def test_split_line_needs_a_domain_name_for_rails(self):
-        for line in ("=== A B [p]", "=== D2 @120", "=== A-B", "=== [foo]", "=== Ä"):
+        for line in ("=== A B [p]", "=== D2 {80x60}", "=== A-B", "=== [foo]", "=== Ä", "=== A [vdd=1V]"):
             self.assertIn(f"Power domain name with invalid characters: {line[4:]}",
                           analyse(set_lines(chip(), "L", ["X", line, "Y"])).warnings)
         for line in ("=== ANA", "=== ana", "=== 1V8", "=== A_B", "==="):

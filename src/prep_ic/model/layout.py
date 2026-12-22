@@ -14,15 +14,37 @@ bondpads between seal ring and IO cells; pads snap to the placement grid.
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
-from .constants import ORDER, POWER_FUNCTIONS, RAILS, REV, SIDE_NAMES, SIDES, TYPES
-from .parse import expand, parse_line
+from .constants import (CORE_PORT_SUFFIX, ORDER, POWER_FUNCTIONS, RAILS, REV, SIDE_NAMES, SIDES, SPLIT_PREFIX,
+                        TYPES)
+from .parse import BUS_RE, expand, parse_line, verilog_ident
 from .pdk import CCW_ORDER, get_package, get_pdk
 
 SPLIT_GAP = 10.0  # µm, gap of a power split without PDK
 SPLIT_CUTS = ("vdd", "iovdd")  # without PDK: what a split line without a tag cuts, and what a split can cut
+# Names the LibreLane export gives the signal ports, core-side wires and instances of chip_top.sv
+EXPORT_NAME_RE = re.compile(r"(_PAD|_p2c|_c2p|_c2p_en|_padres)$|^(pad|powercut)_|^i_chip_core$")
+VERILOG_KEYWORDS = frozenset("""
+    accept_on alias always always_comb always_ff always_latch and assert assign assume automatic before begin bind bins
+    binsof bit break buf bufif0 bufif1 byte case casex casez cell chandle checker class clocking cmos config const
+    constraint context continue cover covergroup coverpoint cross deassign default defparam design disable dist do edge
+    else end endcase endchecker endclass endclocking endconfig endfunction endgenerate endgroup endinterface endmodule
+    endpackage endprimitive endprogram endproperty endsequence endspecify endtable endtask enum event eventually expect
+    export extends extern final first_match for force foreach forever fork forkjoin function generate genvar global
+    highz0 highz1 if iff ifnone ignore_bins illegal_bins implements implies import incdir include initial inout input
+    inside instance int integer interconnect interface intersect join join_any join_none large let liblist library
+    local localparam logic longint macromodule matches medium modport module nand negedge nettype new nexttime nmos nor
+    noshowcancelled not notif0 notif1 null or output package packed parameter pmos posedge primitive priority program
+    property protected pull0 pull1 pulldown pullup pulsestyle_ondetect pulsestyle_onevent pure rand randc randcase
+    randsequence rcmos real realtime ref reg reject_on release repeat restrict return rnmos rpmos rtran rtranif0
+    rtranif1 s_always s_eventually s_nexttime s_until s_until_with scalared sequence shortint shortreal showcancelled
+    signed small soft solve specify specparam static string strong strong0 strong1 struct super supply0 supply1
+    sync_accept_on sync_reject_on table tagged task this throughout time timeprecision timeunit tran tranif0 tranif1
+    tri tri0 tri1 triand trior trireg type typedef union unique unique0 unsigned until until_with untyped use uwire var
+    vectored virtual void wait wait_order wand weak weak0 weak1 while wildcard wire with within wor xnor xor""".split())
 
 
 @dataclass
@@ -77,6 +99,7 @@ class Split:
     cuts: Optional[tuple] = SPLIT_CUTS  # supply functions the split cuts, None until build_layout resolves a line
     master: str = ""   # power cut cell (with a PDK)
     nets: Dict[str, str] = field(default_factory=dict)  # supply function → net of the IO ring that runs through
+    names: Dict[str, str] = field(default_factory=dict)  # supply function → net of the segment it starts, from a tag
 
 
 @dataclass
@@ -204,8 +227,13 @@ def build_layout(project, selected=None):
                 entries.append({"line": i, "blank": True, "refused": True, "pads": [], "width": 0.0, "group": None})
                 continue
             if e["split"]:
-                entries.append({"line": i, "blank": True, "split": e["domain"], "cuts": e["cuts"], "pads": [],
-                                "width": split_gap, "group": None})
+                width = e["width"] or split_gap
+                if pdk and width not in pdk.split_widths and width != split_gap:
+                    warnings.append(f"Power split {e['domain'] or SPLIT_PREFIX}: {pdk.label} has no {width:g} µm "
+                                    f"power cut, it is {split_gap:g} µm wide")
+                    width = split_gap
+                entries.append({"line": i, "blank": True, "split": e["domain"], "cuts": e["cuts"], "names": e["names"],
+                                "pads": [], "width": width, "group": None})
                 continue
             if pdk and e["size"]:
                 sized.append(e["name"])
@@ -283,7 +311,7 @@ def build_layout(project, selected=None):
                     a, b = cur, cur + e["width"]
                     if REV[mode][s]:
                         a, b = E - b, E - a
-                    sp = Split(s, e["line"], e["split"], a, b, e["cuts"])  # the cut is resolved below
+                    sp = Split(s, e["line"], e["split"], a, b, e["cuts"], names=e["names"])  # resolved below
                     splits.append(sp)
                     ring_seq.append(sp)
                 if "ring" in e:
@@ -319,30 +347,41 @@ def build_layout(project, selected=None):
     rails = dict(pdk.rails) if pdk else dict(RAILS)
     for sp in splits:
         requested = sp.cuts
-        sp.cuts, sp.master = _cut_cell(pdk, requested)
+        sp.cuts, master = _cut_cell(pdk, requested)
+        sp.master = pdk.split_master(master, round(sp.b - sp.a, 6)) if master else ""
+        sp.names = {f: n for f, n in sp.names.items() if f in sp.cuts}
         if requested and sp.cuts != requested:
             warnings.append(f"Power split {sp.domain} cannot cut {'/'.join(rails[f] for f in requested)}"
                             + (f" on {pdk.label}" if pdk else " without a PDK") + f", it cuts "
                             + "/".join(rails[f] for f in sp.cuts) + (f" with {sp.master}" if sp.master else ""))
 
     # Nets of the IO ring: a supply cut at two or more splits has one net per segment, named after the domain
-    # the segment starts with. A supply cut once or not at all stays one net around the ring.
+    # the segment starts with. A supply cut once or not at all stays one net around the ring. A tag [vdd=NET]
+    # names the segment its split starts.
     cut_at = {f: [sp for sp in splits if f in sp.cuts] for f in POWER_FUNCTIONS}
-    owner = {f: cut_at[f][-1].domain if len(cut_at[f]) > 1 else "" for f in POWER_FUNCTIONS}  # the ring is closed
+
+    def started(sp, f):
+        """Net and owning domain ("" for the whole ring) of the segment of supply ``f`` that split ``sp`` starts."""
+        whole = len(cut_at[f]) < 2
+        return sp.names.get(f) or (rails[f] if whole else f"{rails[f]}_{sp.domain}"), "" if whole else sp.domain
+
+    seg = {f: started(cut_at[f][-1], f) if cut_at[f] else (rails[f], "") for f in POWER_FUNCTIONS}  # the ring is closed
+    start = {f: cut_at[f][-1] if cut_at[f] else None for f in POWER_FUNCTIONS}
     segments = {}  # net → (domain that starts it or "" for the whole ring, supply function)
+    parts = {}  # net → the segments it names, as (supply function, id of the split that starts it)
 
     def ring_nets():
-        nets = {f: rails[f] + (f"_{owner[f]}" if owner[f] else "") for f in POWER_FUNCTIONS}
+        nets = {f: seg[f][0] for f in POWER_FUNCTIONS}
         for f in POWER_FUNCTIONS:
-            segments.setdefault(nets[f], (owner[f], f))
+            segments.setdefault(nets[f], (seg[f][1], f))
+            parts.setdefault(nets[f], set()).add((f, id(start[f])))
         return nets
 
     domain_nets = {"": ring_nets()} if not splits else {}  # the first split of each domain
     for item in ring_seq:
         if isinstance(item, Split):
             for f in item.cuts:
-                if len(cut_at[f]) > 1:
-                    owner[f] = item.domain
+                seg[f], start[f] = started(item, f), item
             item.nets = ring_nets()
             domain_nets.setdefault(item.domain, item.nets)
         elif isinstance(item, RingCell):
@@ -563,6 +602,24 @@ def build_layout(project, selected=None):
     if len(set(sp.domain for sp in splits)) < len(splits):
         warnings.append("Several power splits start the same domain: the ring segments are separate "
                         "but share net names")
+    named = {n for sp in splits for n in sp.names.values()}
+    for net in sorted(n for n in named if len(parts.get(n, ())) > 1):
+        warnings.append(f"Supply net {net} names {len(parts[net])} separate parts of the IO ring")
+    for net in sorted(named):
+        if net in VERILOG_KEYWORDS:
+            warnings.append(f"Supply net {net} is a SystemVerilog keyword")
+        elif EXPORT_NAME_RE.search(net):
+            warnings.append(f"Supply net {net} has the form of a port, wire or instance name of chip_top.sv")
+    if pdk:  # chip_core would get two ports of that name
+        ports = set()
+        for p in pins:
+            if p["cell"] and p["function"] not in POWER_FUNCTIONS:
+                m = BUS_RE.match(p["name"])
+                base = verilog_ident(m.group(1) if m else p["name"])
+                roles = pdk.cell(p["function"], p["drive"], p["variant"])[1]
+                ports.update(base + CORE_PORT_SUFFIX[r] for r in roles if r in CORE_PORT_SUFFIX)
+        for net in sorted(n for n in segments if n in ports):
+            warnings.append(f"Supply net {net} has the name of a core port of a signal pad")
 
     # Package bonding: pads (with a bondpad) to leads in counter-clockwise order, centred on the leads of their side.
     # Pads beyond the last lead of a side take the free leads at the start of the next side, as a bondplan bonds

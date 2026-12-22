@@ -16,18 +16,24 @@
   "core_margin": 45.0,
   "split": {
     "gap": 10.0,
+    "widths": {
+      "5": "1000",
+      "10": "2000",
+      "20": "4000",
+      "50": "10000"
+    },
     "cells": [
       {
         "cuts": ["vdd", "iovdd"],
-        "master": "sg13g2_Powercut2000"
+        "master": "sg13g2_Powercut{w}"
       },
       {
         "cuts": ["vdd"],
-        "master": "sg13g2_PowercutVdd2000"
+        "master": "sg13g2_PowercutVdd{w}"
       },
       {
         "cuts": ["iovdd"],
-        "master": "sg13g2_PowercutIOVdd2000"
+        "master": "sg13g2_PowercutIOVdd{w}"
       }
     ]
   },

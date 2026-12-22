@@ -7,7 +7,9 @@ corner size, seal ring spacing, bondpad and how a power split is made. A package
 describes the leads per side in pin number order.
 
 A power split places a power cut cell of the profile's ``split`` entry, whose ``cells`` name
-the supplies each one cuts. The first cell is the one for a split line without a tag.
+the supplies each one cuts. The first cell is the one for a split line without a tag. The
+split is ``gap`` wide unless the line asks for another of ``widths``, which maps a width in µm
+to the code that replaces ``{w}`` in the masters.
 """
 
 from __future__ import annotations
@@ -41,7 +43,7 @@ class Pdk:
     bondpad_h: float
     default_pitch: float
     core_margin: float         # IO ring to core area (core power ring)
-    split_gap: Optional[float]   # width of a power split in the IO ring, None: this PDK refuses splits
+    split_gap: Optional[float]   # default width of a power split in the IO ring, None: this PDK refuses splits
     split_cells: tuple           # power cut cells of that width, {"cuts": [supply functions], "master": name}
     power_pins: Dict[str, object]  # rail kind to a pin or a list of pins, a cell may name its own "power_pins"
     cells: Dict[str, dict]
@@ -50,6 +52,7 @@ class Pdk:
     rails: Dict[str, str] = field(default_factory=lambda: dict(RAILS))  # net name per supply function
     bondpad_inset: Optional[float] = None  # cell's outer edge to its bond pad, None: a separate cell outside it
     ignore_disconnected: tuple = ()  # IO cells LibreLane's disconnected pin check has to skip (IGNORE_DISCONNECTED_MODULES)
+    split_widths: Dict[float, str] = field(default_factory=dict)  # width of a power split in µm → {w} of its masters
 
     @property
     def ring_depth(self):
@@ -101,6 +104,10 @@ class Pdk:
 
     def drives(self, function):
         return list(self.cells.get(function, {}).get("drives", []))
+
+    def split_master(self, master, width):
+        """The power cut cell ``master`` of the profile at ``width`` µm."""
+        return master.format(w=self.split_widths[width]) if "{w}" in master else master
 
     def split_power_pins(self, cuts):
         """Rail kind → supply pins of a power cut cell: those of ``power_pins`` that the cell does not cut."""
@@ -162,7 +169,8 @@ def _pdks():
             split_gap=split.get("gap") if split.get("cells") else None, split_cells=tuple(split.get("cells", ())),
             power_pins=d["power_pins"], cells=d["cells"],
             bondpad_default_shift=d["bondpad"].get("shift", 0.0), ring_cells=tuple(d.get("ring_cells", ())), bondpad_inset=d["bondpad"].get("inset"), rails=d.get("rails", dict(RAILS)),
-            ignore_disconnected=tuple(d.get("ignore_disconnected", ())))
+            ignore_disconnected=tuple(d.get("ignore_disconnected", ())),
+            split_widths={float(w): str(code) for w, code in split.get("widths", {}).items()})
     return out
 
 
